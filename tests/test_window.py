@@ -266,7 +266,7 @@ class WindowTest(unittest.TestCase):
         values = dict(images=[image], preset="720p 60 fps", model="Rápido (MobileNetV3)", mode="Cor sólida (chroma)",
                       quality="Corpo inteiro (384)", blur=11, edge=22, fgr=33, stab=44, wrap=55, bokeh=False,
                       preview=False, mirror=True, tta=False, vcam=False, bg_path=image, bg_color=[1, 2, 3],
-                      custom=[640, 480, 25], autostart=False, ui=gui.ADVANCED, tuned_for=None)
+                      custom=[640, 480, 25], autostart=False, follow=True, closeness=77, ui=gui.ADVANCED, tuned_for=None)
         w = self.window(values)
         saved = self.saved(w)
         self.assertEqual({k: saved[k] for k in values}, values)
@@ -327,6 +327,17 @@ class WindowTest(unittest.TestCase):
         for w in self.opened({"tuned_for": "GPU A | CPU A", "autostart": False}):
             w.start_tuning(); self.finish(w)
             self.assertIsNone(w.pipeline)
+
+    def test_following_the_face_applies_live(self):
+        started = []
+        with mock.patch.object(gui, "Pipeline", lambda cfg, p: started.append(cfg) or mock.MagicMock()):
+            w = self.window({})
+            self.assertTrue(w.close_row.isHidden())
+            w.start(); w.follow_chk.setChecked(True); w.close_sl.setValue(80)
+            self.assertFalse(w.close_row.isHidden())
+            w.pipeline.set_closeness.assert_called_with(0.8)
+            w.stop()
+        self.assertEqual([c.follow_face for c in started], [False, True])
 
     def test_error_is_shown_and_the_app_can_start_again(self):
         w = self.window({})

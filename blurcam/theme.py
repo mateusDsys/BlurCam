@@ -156,6 +156,16 @@ class Options(QWidget):
             self.buttons[text].setChecked(True)
 
 
+class SwitchOption(QFrame):
+    """Switch that shows its settings under it while it is on."""
+    def __init__(self, switch: Switch, settings: QWidget):
+        super().__init__()
+        self.setObjectName("option")
+        box = QVBoxLayout(self); box.setContentsMargins(10, 6, 10, 6); box.setSpacing(4)
+        box.addWidget(switch); box.addWidget(settings)
+        settings.setVisible(switch.isChecked()); switch.toggled.connect(settings.setVisible)
+
+
 class Picks(QWidget):
     """Row of small pictures or colours to choose from."""
     picked = Signal(object)

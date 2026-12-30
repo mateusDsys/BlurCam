@@ -74,6 +74,12 @@ Na Radeon 740M (integrada do Ryzen 5 8500G) leva ~11 s e escolhe 540p 30, Mobile
 | 1080p | 56 ms | 85 ms | 119 ms |
 | 1440p | 84 ms | 139 ms | 181 ms |
 
+## Acompanhar meu rosto
+
+`framing.py` procura o rosto ~7 vezes por segundo (YuNet, ~2 ms de CPU) e move um recorte da câmera atrás dele, **antes** da IA: o trabalho da GPU não muda. O movimento é suave, ignora mexidas pequenas e, sem rosto por 1,5 s, abre para a imagem inteira. Para ter de onde aproximar, o app captura num formato maior que o de saída quando a câmera tem um sem perder fps (ex.: captura 720p, saída 540p). O zoom vai até 2x.
+
+O modelo `assets/face_detection_yunet_2023mar.onnx` é do [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), licença MIT.
+
 ## Testes
 
 `.venv\Scripts\python -m unittest discover -s tests`. Não precisam de GPU, câmera, OBS nem dos modelos: o motor roda na CPU com um modelo minúsculo criado pelo próprio teste.

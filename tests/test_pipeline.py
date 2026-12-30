@@ -101,7 +101,7 @@ class CaptureTest(unittest.TestCase):
 
 
 class FakeCamera:
-    def __init__(self, index, w, h, fps):
+    def __init__(self, index, w, h, fps, framer=None):
         self.width, self.height, self.fps, self.fourcc, self.measured_fps = w, h, fps, "MJPG", fps
         self.native = (w, h)
         self.stopped = False
@@ -162,7 +162,7 @@ class PipelineTest(unittest.TestCase):
         self.assertIsNotNone(p.latest_preview())
 
     def test_camera_failure_is_reported(self):
-        def broken(*_):
+        def broken(*_, **__):
             raise RuntimeError("sem câmera")
         _, seen = self.run_pipeline(until=lambda p: p.stats.status == "erro", camera=broken)
         self.assertEqual((seen["status"], seen["error"]), ("erro", "sem câmera"))

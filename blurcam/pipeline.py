@@ -10,6 +10,7 @@ import numpy as np
 
 from .capture import Camera
 from .engine import EffectParams, MattingEngine
+from .framing import Framer
 
 
 NO_IMAGE_AFTER = 5.0       # seconds without a frame before giving up on the camera
@@ -23,6 +24,8 @@ class PipelineConfig:
     fps: int = 60
     model: str = "mobilenetv3"
     virtual_cam: bool = True
+    follow_face: bool = False
+    closeness: float = 0.5        # 0..1, how tight the automatic framing is
 
 
 @dataclass
@@ -68,6 +71,7 @@ class Pipeline(threading.Thread):
         self._bg_color = (0, 177, 64)          # BGR, chroma green by default
         self._bg_cache: tuple | None = None    # (key, image)
         self._reset_flag = False
+        self._framer = Framer(cfg.closeness) if cfg.follow_face else None
 
     # ---- called from UI thread ----
     def set_params(self, p: EffectParams) -> None:
@@ -80,6 +84,10 @@ class Pipeline(threading.Thread):
     def set_color(self, bgr: tuple) -> None:
         self._bg_color = bgr
         self._bg_cache = None
+
+    def set_closeness(self, closeness: float) -> None:
+        if self._framer:
+            self._framer.closeness = closeness
 
     def reset_state(self) -> None:
         self._reset_flag = True
@@ -115,7 +123,8 @@ class Pipeline(threading.Thread):
             self.stats.provider = engine.provider.replace("ExecutionProvider", "")
 
             self.stats.status = "abrindo câmera..."
-            cam = Camera(self.cfg.camera_index, self.cfg.width, self.cfg.height, self.cfg.fps)
+            cam = Camera(self.cfg.camera_index, self.cfg.width, self.cfg.height, self.cfg.fps,
+                         framer=self._framer)
             cam.start()
             w, h = cam.width, cam.height
             self.stats.resolution = f"{w}x{h} @ {cam.fps:.0f} ({cam.fourcc})" + (

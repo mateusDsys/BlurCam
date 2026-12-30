@@ -19,7 +19,7 @@ from .autotune import AutoTuner, Candidate, gpu_name, hardware_id
 from .capture import list_cameras
 from .engine import ROOT, EffectParams
 from .theme import (
-    BokehSlider, Choice, EffectButton, IgnoreWheel, Level, Options, Picks, Section, Stage, StatusDot, Switch, apply_theme, segment,
+    BokehSlider, Choice, EffectButton, IgnoreWheel, Level, Options, Picks, Section, Stage, StatusDot, Switch, SwitchOption, apply_theme, segment,
 )
 
 cv2.setNumThreads(1)   # small preview images: OpenCV's 16-thread pool only added spin overhead
@@ -108,6 +108,11 @@ class MainWindow(QMainWindow):
             SIMPLE if self.ui_box.currentText() == ADVANCED else ADVANCED))
         self.cam_box = QComboBox(); self.cam_box.addItems(list_cameras())
         self.cam_box.setAccessibleName("Câmera")
+        self.follow_chk = Switch("Acompanhar meu rosto", False, "Aproxima a imagem e segue você quando se mexe")
+        self.close_sl = slider(val=50)
+        self.close_row = Level("Aproximação", self.close_sl)
+        follow = SwitchOption(self.follow_chk, self.close_row)
+        self.close_sl.valueChanged.connect(lambda v: self.pipeline and self.pipeline.set_closeness(v / 100))
         self.blur_sl = BokehSlider(60)
         self.image_picks = Picks(58); self.image_picks.picked.connect(self.use_image)
         self.img_btn = QPushButton("Escolher outra imagem..."); self.img_btn.clicked.connect(self.pick_image)
@@ -190,9 +195,9 @@ class MainWindow(QMainWindow):
         scrolled = QWidget(); scrolled.setObjectName("scrolled")
         options = QVBoxLayout(scrolled); options.setContentsMargins(16, 14, 16, 8); options.setSpacing(8)
         cam_label = QLabel("Câmera"); cam_label.setObjectName("heading")
-        for w in (cam_label, self.cam_box, heading, self.mode_box, self.advanced):
+        for w in (cam_label, self.cam_box, follow, heading, self.mode_box, self.advanced):
             options.addWidget(w)
-            if w is self.cam_box:
+            if w is follow:
                 options.addSpacing(6)
         options.addStretch()
         scroll = QScrollArea(); scroll.setWidget(scrolled); scroll.setWidgetResizable(True)
@@ -247,7 +252,8 @@ class MainWindow(QMainWindow):
         for w in (self.custom_w, self.custom_h, self.custom_fps):
             w.setKeyboardTracking(False)             # only when the number is complete, not at each digit
             w.valueChanged.connect(self._restart_if_running)
-        self.vcam_chk.toggled.connect(self._restart_if_running)
+        for w in (self.vcam_chk, self.follow_chk):
+            w.toggled.connect(self._restart_if_running)
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(33)
 
     # ---------- settings ----------
@@ -274,6 +280,7 @@ class MainWindow(QMainWindow):
         self.wrap_sl.setValue(s.get("wrap", 30)); self.bokeh_chk.setChecked(s.get("bokeh", True))
         self.preview_chk.setChecked(s.get("preview", True))
         self.vcam_chk.setChecked(s.get("vcam", True))
+        self.follow_chk.setChecked(s.get("follow", False)); self.close_sl.setValue(s.get("closeness", 50))
         self.autostart_chk.setChecked(s.get("autostart", True))
         for path in [s.get("bg_path"), *(s.get("images") or [])]:
             pm = thumbnail(path) if path and path not in self.images and len(self.images) < MAX_IMAGES else None
@@ -296,6 +303,7 @@ class MainWindow(QMainWindow):
                  mirror=self.mirror_chk.isChecked(), tta=self.tta_chk.isChecked(), vcam=self.vcam_chk.isChecked(),
                  bg_path=self.bg_path, images=list(self.images), bg_color=list(self.bg_color),
                  custom=[self.custom_w.value(), self.custom_h.value(), self.custom_fps.value()],
+                 follow=self.follow_chk.isChecked(), closeness=self.close_sl.value(),
                  autostart=self.autostart_chk.isChecked(), tuned_for=self.tuned_for, ui=self.ui_box.currentText())
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2, ensure_ascii=False)
@@ -467,7 +475,8 @@ class MainWindow(QMainWindow):
         w, h, fps = self.selected_format()
         cfg = PipelineConfig(camera_index=self.cam_box.currentIndex(), width=w, height=h, fps=fps,
                              model=MODELS[self.model_box.currentText()],
-                             virtual_cam=self.vcam_chk.isChecked())
+                             virtual_cam=self.vcam_chk.isChecked(),
+                             follow_face=self.follow_chk.isChecked(), closeness=self.close_sl.value() / 100)
         self.pipeline = Pipeline(cfg, self.current_params())
         self.pipeline.set_background(self.bg_path)
         self.pipeline.set_color(self.bg_color)

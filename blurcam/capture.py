@@ -70,7 +70,8 @@ def list_cameras() -> list[str]:
 class Camera(threading.Thread):
     """Delivers NV12 frames: uint8 array of shape (height * 3 / 2, width)."""
 
-    def __init__(self, index: int, width: int, height: int, fps: int):
+    def __init__(self, index: int, width: int, height: int, fps: int, framer=None):
+        """framer (see framing.Framer) picks the part of the image to deliver; without it, all of it."""
         super().__init__(daemon=True, name="camera")
         # no hardware acceleration: the D3D11 path copies GPU->CPU and measured slower for MJPEG
         self.cap = cv2.VideoCapture(index, cv2.CAP_MSMF,
@@ -79,8 +80,11 @@ class Camera(threading.Thread):
             raise RuntimeError(f"Não foi possível abrir a câmera {index} (está em uso por outro app?)")
         self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)            # raw decoder output (NV12), no CPU conversion
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self._framer = framer
         self.native = self._request(width, height, fps)
-        if self.native != (width, height):
+        if framer:
+            self._request_room_to_zoom(width, height, fps)
+        elif self.native != (width, height):
             # Many webcams have no 540p/360p and Windows then picks e.g. 4:3. Take a larger 16:9 mode instead.
             for mode in ((1280, 720), (1920, 1080)):
                 if mode[0] >= width and mode[1] >= height and self._request(*mode, fps) == mode:
@@ -111,6 +115,16 @@ class Camera(threading.Thread):
         self.cap.set(cv2.CAP_PROP_FPS, fps)
         return self._size()
 
+    def _request_room_to_zoom(self, width: int, height: int, fps: int) -> None:
+        """Smallest 16:9 mode clearly larger than the output, if the camera has it without losing frame rate."""
+        for mode in ((1280, 720), (1920, 1080), (2560, 1440)):
+            if mode[0] >= 1.3 * width and mode[1] >= height and self._request(*mode, fps) == mode \
+                    and self.cap.get(cv2.CAP_PROP_FPS) >= 0.9 * fps:
+                break
+        else:
+            self._request(width, height, fps)
+        self.native = self._size()
+
     def _to_nv12(self, raw: np.ndarray) -> np.ndarray | None:
         w, h = self.native
         n = raw.size
@@ -128,7 +142,9 @@ class Camera(threading.Thread):
             ok, raw = self.cap.read()
             ts = time.perf_counter()
             frame = self._to_nv12(raw) if ok else None
-            if frame is not None and self.native != (self.width, self.height):
+            if frame is not None and self._framer:
+                frame = self._framer(frame, self.width, self.height, ts)
+            elif frame is not None and self.native != (self.width, self.height):
                 frame = shrink_nv12(frame, self.width, self.height)
             if frame is None:
                 time.sleep(0.005)
