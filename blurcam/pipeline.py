@@ -12,6 +12,9 @@ from .capture import Camera
 from .engine import EffectParams, MattingEngine
 
 
+NO_IMAGE_AFTER = 5.0       # seconds without a frame before giving up on the camera
+
+
 @dataclass
 class PipelineConfig:
     camera_index: int = 0
@@ -136,10 +139,15 @@ class Pipeline(threading.Thread):
             self.stats.status = "rodando"
             seq, n, t_fps = 0, 0, time.perf_counter()
             gpu_acc = lat_acc = 0.0
+            last_frame = t_fps
             while self._running:
                 got = cam.wait_frame(seq)
                 if got is None:
+                    if time.perf_counter() - last_frame > NO_IMAGE_AFTER:
+                        raise RuntimeError("A câmera não está mandando imagem. Feche outro app que esteja usando "
+                                           "a câmera e confira o cabo.")
                     continue
+                last_frame = time.perf_counter()
                 frame, ts, seq = got
                 p = self.params
                 if self._reset_flag:

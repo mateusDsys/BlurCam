@@ -167,6 +167,16 @@ class PipelineTest(unittest.TestCase):
         _, seen = self.run_pipeline(until=lambda p: p.stats.status == "erro", camera=broken)
         self.assertEqual((seen["status"], seen["error"]), ("erro", "sem câmera"))
 
+    def test_camera_that_opens_but_sends_nothing_is_reported(self):
+        # Windows lets a camera in use by another app be opened; it just never delivers a frame
+        class Silent(FakeCamera):
+            def wait_frame(self, seq):
+                time.sleep(0.01)
+        with mock.patch.object(pipeline, "NO_IMAGE_AFTER", 0.2, create=True):
+            _, seen = self.run_pipeline(until=lambda p: p.stats.status == "erro", camera=Silent)
+        self.assertEqual(seen["status"], "erro")
+        self.assertIn("outro app", seen["error"])
+
     def test_background_follows_the_mode_and_the_users_choice(self):
         p = Pipeline(PipelineConfig(), EffectParams())
         self.assertIsNone(p._background(8, 6, "blur"))
