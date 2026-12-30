@@ -11,14 +11,16 @@ import numpy as np
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QLabel, QMainWindow, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QApplication, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .autotune import AutoTuner, Candidate, gpu_name, hardware_id
 from .capture import list_cameras
 from .engine import ROOT, EffectParams
-from .theme import BokehSlider, Segments, apply_theme
+from .theme import (
+    BokehSlider, Choice, EffectTile, IgnoreWheel, Level, Section, StatusDot, Switch, apply_theme, segment,
+)
 
 cv2.setNumThreads(1)   # small preview images: OpenCV's 16-thread pool only added spin overhead
 from .pipeline import Pipeline, PipelineConfig
@@ -35,6 +37,7 @@ PRESETS = {
     "540p 30 fps": (960, 540, 30),
     "360p 30 fps": (640, 360, 30),
 }
+TILES = {"blur": "Desfoque", "image": "Imagem", "color": "Cor sólida", "off": "Desligado"}
 CUSTOM = "Personalizado"
 SIMPLE, ADVANCED = "Simples", "Avançado"
 READY = "Clique em Iniciar para ver sua câmera"
@@ -57,6 +60,7 @@ def spin(lo: int, hi: int, val: int, step: int = 1, suffix: str = "") -> QSpinBo
     s.setSingleStep(step)
     s.setValue(val)
     s.setSuffix(suffix)
+    s.setButtonSymbols(QAbstractSpinBox.NoButtons)
     return s
 
 
@@ -83,23 +87,28 @@ class MainWindow(QMainWindow):
 
         # --- always visible: what a call needs ---
         title = QLabel("BlurCam"); title.setObjectName("title")
-        self.ui_box = Segments((SIMPLE, ADVANCED))
+        self.ui_box = Choice([segment(SIMPLE), segment(ADVANCED)], columns=2)
         self.ui_box.setToolTip("F7 alterna entre os modos")
         self.ui_box.changed.connect(self._show_ui)
         QShortcut(QKeySequence("F7"), self, activated=lambda: self.ui_box.setCurrentText(
             SIMPLE if self.ui_box.currentText() == ADVANCED else ADVANCED))
-        self.cam_box = QComboBox(); self.cam_box.addItems(list_cameras()); self.cam_box.setMinimumWidth(220)
-        self.mode_box = Segments(MODES)
+        self.cam_box = QComboBox(); self.cam_box.addItems(list_cameras())
+        self.cam_box.setAccessibleName("Câmera")
+        self.mode_box = Choice([EffectTile(k, TILES[m], m) for k, m in MODES.items()], columns=2, spacing=6)
+        self.image_tile = self.mode_box.buttons[key_of(MODES, "image")]
+        self.color_tile = self.mode_box.buttons[key_of(MODES, "color")]
+        self.image_tile.clicked.connect(lambda: self.bg_path or self.pick_image())
         self.blur_sl = BokehSlider(60)
+        self.blur_row = Level("Intensidade", self.blur_sl)
         self.img_btn = QPushButton("Escolher imagem..."); self.img_btn.clicked.connect(self.pick_image)
         self.color_btn = QPushButton("Escolher cor..."); self.color_btn.clicked.connect(self.pick_color)
         self.start_btn = QPushButton("Iniciar"); self.start_btn.setObjectName("start")
         self.start_btn.clicked.connect(self.toggle)
         self.tune_btn = QPushButton("Detectar melhor configuração"); self.tune_btn.clicked.connect(self.start_tuning)
-        self.status_lbl = QLabel(""); self.status_lbl.setObjectName("status"); self.status_lbl.setWordWrap(True)
-        self.status_lbl.setMinimumHeight(36)
+        self.status_dot = StatusDot()
+        self.status_lbl = QLabel(""); self.status_lbl.setWordWrap(True)
 
-        # --- advanced panel ---
+        # --- advanced settings ---
         self.preset_box = QComboBox(); self.preset_box.addItems([*PRESETS, CUSTOM])
         self.custom_w = spin(320, 3840, 1280, 16)
         self.custom_h = spin(240, 2160, 720, 8)
@@ -110,59 +119,77 @@ class MainWindow(QMainWindow):
         row.addWidget(self.custom_fps, 1)
         self.model_box = QComboBox(); self.model_box.addItems(MODELS)
         self.quality_box = QComboBox(); self.quality_box.addItems(QUALITY)
-        self.vcam_chk = QCheckBox("Enviar para a câmera virtual do OBS"); self.vcam_chk.setChecked(True)
-        self.mirror_chk = QCheckBox("Espelhar a imagem")
-        self.tta_chk = QCheckBox("Recorte reforçado (usa mais GPU)")
-        self.tta_chk.setToolTip("A IA também lê a imagem espelhada: menos buracos e menos tremor na borda")
-        self.tta_chk.setChecked(True)
+        self.vcam_chk = Switch("Enviar para a câmera virtual", True, "Usa a OBS Virtual Camera, instalada com o OBS Studio")
+        self.mirror_chk = Switch("Espelhar a imagem")
+        self.tta_chk = Switch("Recorte reforçado", True,
+                              "A IA também lê a imagem espelhada: menos buracos e tremor na borda, mas usa mais GPU")
         self.edge_sl = slider(val=15)
         self.fgr_sl = slider(val=0)
         self.stab_sl = slider(val=50)
         self.wrap_sl = slider(val=30)
-        self.bokeh_chk = QCheckBox("Desfoque tipo lente (luzes viram bolinhas)")
-        self.bokeh_chk.setChecked(True)
-        self.mask_chk = QCheckBox("Ver máscara")
-        self.preview_chk = QCheckBox("Mostrar prévia (desligue para poupar o PC)")
-        self.preview_chk.setChecked(True)
+        self.bokeh_chk = Switch("Desfoque tipo lente", True, "As luzes do fundo viram bolinhas")
+        self.mask_chk = Switch("Ver máscara", tip="Mostra o recorte em preto e branco")
+        self.preview_chk = Switch("Mostrar prévia", True, "Desligue para poupar o PC. A câmera virtual continua funcionando")
         self.preview_chk.toggled.connect(self._preview_toggled)
-        self.reset_btn = QPushButton("Resetar estado temporal da IA"); self.reset_btn.clicked.connect(
+        self.reset_btn = QPushButton("Reiniciar o recorte"); self.reset_btn.clicked.connect(
             lambda: self.pipeline and self.pipeline.reset_state())
-        self.stats_lbl = QLabel("Clique em Iniciar para ver as medições.")
+        self.reset_btn.setToolTip("Apaga a memória da IA, por exemplo depois de mudar a câmera de lugar")
+        self.stats_lbl = QLabel("Clique em Iniciar para ver as medições."); self.stats_lbl.setObjectName("muted")
         self.stats_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.stats_lbl.setWordWrap(True)
 
-        self.tabs = QTabWidget(); self.tabs.setFixedWidth(380)
+        self.advanced = QWidget()
+        sections = QVBoxLayout(self.advanced); sections.setContentsMargins(0, 8, 0, 0); sections.setSpacing(8)
 
-        def tab(name: str, *rows) -> QFormLayout:
+        def section(name: str, *rows, opened: bool = False) -> QFormLayout:
             page = QWidget(); form = QFormLayout(page)
-            form.setRowWrapPolicy(QFormLayout.WrapAllRows); form.setVerticalSpacing(10)
+            form.setContentsMargins(0, 0, 0, 10); form.setVerticalSpacing(8)
+            form.setRowWrapPolicy(QFormLayout.WrapAllRows)
             for r in rows:
                 form.addRow(*r) if isinstance(r, tuple) else form.addRow(r)
-            self.tabs.addTab(page, name)
+            sections.addWidget(Section(name, page, opened))
             return form
 
-        self.src_form = tab("Vídeo", ("Formato", self.preset_box), ("Tamanho", self.custom_row),
-                            self.vcam_chk, self.mirror_chk)
-        tab("Recorte", ("Modelo de IA", self.model_box), ("Resolução interna da IA", self.quality_box), self.tta_chk,
-            ("Firmeza da borda", self.edge_sl), ("Estabilização da borda", self.stab_sl))
-        tab("Fundo", self.bokeh_chk, ("Luz do fundo na borda", self.wrap_sl),
-            ("Remover reflexo de cor na borda", self.fgr_sl))
-        tab("Diagnóstico", self.preview_chk, self.mask_chk, self.reset_btn, self.stats_lbl)
+        self.src_form = section("Vídeo", ("Formato", self.preset_box), ("Tamanho", self.custom_row),
+                                self.vcam_chk, self.mirror_chk, opened=True)
+        section("Recorte", ("Modelo de IA", self.model_box), ("Resolução interna da IA", self.quality_box),
+                self.tta_chk, Level("Firmeza da borda", self.edge_sl, "Aumente se o fundo aparecer perto do corpo"),
+                Level("Estabilização da borda", self.stab_sl, "Aumente se a borda tremer"))
+        section("Acabamento do fundo", self.bokeh_chk,
+                Level("Luz do fundo na borda", self.wrap_sl, "Aumente se a pessoa parecer colada no fundo"),
+                Level("Remover reflexo de cor", self.fgr_sl, "Ajuda quando o fundo real tem cor forte"))
+        section("Diagnóstico", self.preview_chk, self.mask_chk, self.reset_btn, self.stats_lbl)
 
-        head = QHBoxLayout()
-        head.addWidget(title); head.addStretch(); head.addWidget(self.ui_box)
-        middle = QHBoxLayout(); middle.addWidget(self.preview, 1); middle.addWidget(self.tabs)
-        effect = QHBoxLayout(); effect.setSpacing(16)
-        effect.addWidget(self.mode_box); effect.addWidget(self.blur_sl, 1)
-        effect.addWidget(self.img_btn); effect.addWidget(self.color_btn); effect.addStretch()
-        source = QHBoxLayout(); source.setSpacing(16)
-        source.addWidget(QLabel("Câmera")); source.addWidget(self.cam_box); source.addWidget(self.tune_btn)
-        source.addWidget(self.status_lbl, 1)
-        controls = QVBoxLayout(); controls.addLayout(effect); controls.addLayout(source)
-        foot = QHBoxLayout(); foot.setSpacing(24)
-        foot.addLayout(controls, 1); foot.addWidget(self.start_btn, 0, Qt.AlignVCenter)
-        c = QWidget(); root = QVBoxLayout(c); root.setContentsMargins(16, 12, 16, 14); root.setSpacing(12)
-        root.addLayout(head); root.addLayout(middle, 1); root.addLayout(foot)
+        heading = QLabel("Fundo da câmera"); heading.setObjectName("heading")
+        scrolled = QWidget(); scrolled.setObjectName("scrolled")
+        options = QVBoxLayout(scrolled); options.setContentsMargins(16, 14, 16, 8); options.setSpacing(8)
+        cam_label = QLabel("Câmera"); cam_label.setObjectName("heading")
+        for w in (cam_label, self.cam_box, heading, self.mode_box, self.blur_row, self.img_btn, self.color_btn,
+                  self.advanced):
+            options.addWidget(w)
+            if w is self.cam_box:
+                options.addSpacing(6)
+        options.addStretch()
+        scroll = QScrollArea(); scroll.setWidget(scrolled); scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); scroll.viewport().setAutoFillBackground(False)
+        scrolled.setAutoFillBackground(False)
+        self._ignore_wheel = IgnoreWheel(self)
+        for kind in (QComboBox, QSpinBox, QSlider):
+            for w in scrolled.findChildren(kind):
+                w.installEventFilter(self._ignore_wheel)
+        panel = QFrame(); panel.setObjectName("panel"); panel.setFixedWidth(348)
+        side = QVBoxLayout(panel); side.setContentsMargins(0, 0, 0, 0); side.setSpacing(0)
+        side.addWidget(scroll, 1)
+        action = QVBoxLayout(); action.setContentsMargins(16, 8, 16, 16); action.addWidget(self.start_btn)
+        side.addLayout(action)
+
+        head = QHBoxLayout(); head.addWidget(title); head.addStretch(); head.addWidget(self.ui_box)
+        foot = QHBoxLayout(); foot.setSpacing(10)
+        foot.addWidget(self.status_dot); foot.addWidget(self.status_lbl, 1); foot.addWidget(self.tune_btn)
+        left = QVBoxLayout(); left.setSpacing(12); left.addWidget(self.preview, 1); left.addLayout(foot)
+        body = QHBoxLayout(); body.setSpacing(16); body.addLayout(left, 1); body.addWidget(panel)
+        c = QWidget(); root = QVBoxLayout(c); root.setContentsMargins(16, 12, 16, 16); root.setSpacing(12)
+        root.addLayout(head); root.addLayout(body, 1)
         self.setCentralWidget(c)
         c.setFocusPolicy(Qt.ClickFocus); c.setFocus()    # no button looks picked until Tab is used
 
@@ -187,6 +214,7 @@ class MainWindow(QMainWindow):
         self.tta_chk.toggled.connect(self._chosen_by_user)
 
         self.load_settings()
+        self._show_choices()
         # these are only read when the pipeline starts, so a change while running restarts it
         for w in (self.cam_box, self.preset_box, self.model_box):
             w.currentIndexChanged.connect(self._restart_if_running)
@@ -241,16 +269,24 @@ class MainWindow(QMainWindow):
     # ---------- simple / advanced ----------
     def _show_ui(self, *_):
         advanced = self.ui_box.currentText() == ADVANCED
-        self.tabs.setVisible(advanced)
+        self.advanced.setVisible(advanced)
         if not advanced:                             # their switches are in the panel being hidden
             self.mask_chk.setChecked(False)
             self.preview_chk.setChecked(True)
 
     def _show_mode_controls(self, *_):
         mode = MODES[self.mode_box.currentText()]
-        self.blur_sl.setVisible(mode == "blur")
+        self.blur_row.setVisible(mode == "blur")
         self.img_btn.setVisible(mode == "image")
         self.color_btn.setVisible(mode == "color")
+
+    def _show_choices(self):
+        """The image and colour tiles show what the user picked."""
+        pm = QPixmap(self.bg_path) if self.bg_path else QPixmap()
+        self.image_tile.image = None if pm.isNull() else pm.scaledToWidth(320, Qt.SmoothTransformation)
+        b, g, r = self.bg_color
+        self.color_tile.color = QColor(r, g, b)
+        self.image_tile.update(); self.color_tile.update()
 
     # ---------- format and automatic configuration ----------
     def selected_format(self) -> tuple[int, int, int]:
@@ -337,6 +373,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Imagem de fundo", "", "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)")
         if path:
             self.bg_path = path
+            self._show_choices()
             self.mode_box.setCurrentText("Imagem de fundo")
             if self.pipeline:
                 self.pipeline.set_background(path)
@@ -346,6 +383,7 @@ class MainWindow(QMainWindow):
         c = QColorDialog.getColor(QColor(r, g, b), self, "Cor de fundo")
         if c.isValid():
             self.bg_color = (c.blue(), c.green(), c.red())
+            self._show_choices()
             self.mode_box.setCurrentText("Cor sólida (chroma)")
             if self.pipeline:
                 self.pipeline.set_color(self.bg_color)
@@ -376,6 +414,7 @@ class MainWindow(QMainWindow):
             self.preview.clear()
             self.preview.setText(READY)
             self.status_lbl.clear()
+            self.status_dot.set("idle")
         self._show_running(False)
 
     def _show_running(self, on: bool):
@@ -410,8 +449,10 @@ class MainWindow(QMainWindow):
             self.stop()
             self.stats_lbl.setText(f"Erro: {s.error}")
             self.status_lbl.setText(f"Erro: {s.error}")
+            self.status_dot.set("warn")
             return
         self.status_lbl.setText(self._status_text(s))
+        self.status_dot.set("idle" if s.status != "rodando" else "warn" if s.vcam.startswith("indisponível") else "ok")
         self.stats_lbl.setText(
             f"Status: {s.status}\nGPU: {s.provider}\nCâmera: {s.resolution}\n"
             f"FPS câmera/saída: {s.cam_fps:.1f} / {s.out_fps:.1f}\n"

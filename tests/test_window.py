@@ -12,6 +12,8 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from blurcam import autotune, gui
@@ -164,15 +166,15 @@ class WindowTest(unittest.TestCase):
 
     # ---------- simple / advanced ----------
     def test_new_user_starts_in_simple_and_old_settings_keep_every_control(self):
-        self.assertTrue(self.window().tabs.isHidden())
-        self.assertFalse(self.window({"blur": 10}).tabs.isHidden())
+        self.assertTrue(self.window().advanced.isHidden())
+        self.assertFalse(self.window({"blur": 10}).advanced.isHidden())
 
     def test_mode_is_remembered_and_simple_keeps_advanced_settings(self):
         w = self.window({"edge": 70})
         w.ui_box.setCurrentText(gui.SIMPLE)
         saved = self.saved(w)
         self.assertEqual((saved["ui"], saved["edge"]), (gui.SIMPLE, 70))
-        self.assertTrue(self.window(saved).tabs.isHidden())
+        self.assertTrue(self.window(saved).advanced.isHidden())
 
     def test_simple_never_leaves_the_mask_or_a_hidden_preview_on(self):
         w = self.window({})
@@ -186,8 +188,23 @@ class WindowTest(unittest.TestCase):
         for text, mode in gui.MODES.items():
             w.mode_box.setCurrentText(text)
             self.assertEqual(w.current_params().mode, mode)
-            self.assertEqual([not x.isHidden() for x in (w.blur_sl, w.img_btn, w.color_btn)],
+            self.assertEqual([not x.isHidden() for x in (w.blur_row, w.img_btn, w.color_btn)],
                              [mode == "blur", mode == "image", mode == "color"])
+
+    def test_scrolling_the_panel_does_not_change_settings(self):
+        w = self.window({})
+        for x in (w.edge_sl, w.blur_sl, w.preset_box, w.custom_w):
+            before = self.saved(w)
+            e = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, -240), Qt.NoButton, Qt.NoModifier,
+                            Qt.NoScrollPhase, False)
+            QApplication.sendEvent(x, e)
+            self.assertEqual(self.saved(w), before)
+
+    def test_picking_the_image_effect_asks_for_an_image_only_once(self):
+        w = self.window({})
+        with mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=("x.png", "")) as ask:
+            w.image_tile.click(); w.image_tile.click()
+        self.assertEqual((ask.call_count, w.bg_path, w.current_params().mode), (1, "x.png", "image"))
 
     def test_every_setting_survives_a_restart(self):
         values = dict(preset="720p 60 fps", model="Rápido (MobileNetV3)", mode="Cor sólida (chroma)",

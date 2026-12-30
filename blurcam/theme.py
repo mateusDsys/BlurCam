@@ -1,31 +1,68 @@
-"""Look of the window: photographer's grey-card neutrals (they do not bias how the video's colours are judged)
-and the yellow used for lens engravings."""
+"""Look of the window: neutral graphite, with red kept for what is selected and for the main action.
+Warnings are amber, so red never has to mean "error"."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QApplication, QButtonGroup, QHBoxLayout, QPushButton, QSlider, QStyle, QWidget
+import os
 
-SHADOW, BODY, PANEL, LINE = "#242628", "#3b3d3f", "#484a4d", "#686b6e"
-TEXT, MUTED, MARK = "#f3f3f0", "#c6c8ca", "#f5c518"
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle,
+    QVBoxLayout, QWidget,
+)
+
+WINDOW, PANEL, CONTROL, LINE = "#1c1c1e", "#29292c", "#3a3a3e", "#5c5c62"
+TEXT, MUTED, OFF = "#f2f2f2", "#b8b8bd", "#85858b"
+RED, RED_HOVER, OK, WARN = "#d81f2a", "#ea3540", "#5fbf7f", "#f0a63c"
+
+_CHEVRON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "assets", "chevron.svg").replace("\\", "/")
 
 QSS = f"""
-QToolTip {{ color: {TEXT}; background: {SHADOW}; border: 1px solid {LINE}; }}
-#title {{ font-family: Bahnschrift; font-size: 20px; font-weight: 600; }}
-#preview {{ background: {SHADOW}; color: {MUTED}; font-size: 16px; }}
-#status {{ color: {MUTED}; }}
-#start {{ font-family: Bahnschrift; font-size: 18px; font-weight: 600; min-width: 132px; min-height: 48px;
-          color: {SHADOW}; background: {MARK}; border: 2px solid {MARK}; border-radius: 4px; }}
-#start:hover {{ background: #ffd84a; }}
-#start:focus {{ border-color: {TEXT}; }}
-#start[running="true"] {{ color: {TEXT}; background: transparent; border-color: {TEXT}; }}
-#start[running="true"]:hover {{ background: {PANEL}; }}
-#start[running="true"]:focus {{ border-color: {MARK}; }}
-#start:disabled {{ color: {MUTED}; background: {PANEL}; border-color: {PANEL}; }}
-#segment {{ padding: 7px 14px; color: {TEXT}; background: {SHADOW}; border: 2px solid {SHADOW}; }}
-#segment:hover {{ background: {PANEL}; }}
-#segment:checked {{ color: {SHADOW}; background: {TEXT}; border-color: {TEXT}; }}
-#segment:focus {{ border-color: {MARK}; }}
+QToolTip {{ color: {TEXT}; background: {CONTROL}; border: 1px solid {LINE}; padding: 4px; }}
+#title {{ font-family: Bahnschrift; font-size: 22px; font-weight: 600; }}
+#preview {{ background: #121213; color: {MUTED}; font-size: 16px; border-radius: 8px; }}
+#panel {{ background: {PANEL}; border-radius: 8px; }}
+#panel QScrollArea, #scrolled {{ background: transparent; border: none; }}
+#heading {{ font-family: Bahnschrift; font-size: 15px; font-weight: 600; }}
+#muted {{ color: {MUTED}; }}
+
+QPushButton {{ padding: 7px 14px; color: {TEXT}; background: {CONTROL}; border: 2px solid {CONTROL}; border-radius: 5px; }}
+QPushButton:hover {{ background: #48484d; }}
+QPushButton:focus {{ border-color: {TEXT}; }}
+QPushButton:disabled {{ color: {OFF}; background: {PANEL}; border-color: {PANEL}; }}
+QPushButton#start {{ font-family: Bahnschrift; font-size: 18px; font-weight: 600; min-height: 34px;
+                     background: {RED}; border-color: {RED}; }}
+QPushButton#start:hover {{ background: {RED_HOVER}; }}
+QPushButton#start:focus {{ border-color: {TEXT}; }}
+QPushButton#start[running="true"] {{ background: transparent; border-color: {LINE}; }}
+QPushButton#start[running="true"]:hover {{ background: {CONTROL}; }}
+QPushButton#start[running="true"]:focus {{ border-color: {TEXT}; }}
+QPushButton#start:disabled {{ color: {OFF}; background: {CONTROL}; border-color: {CONTROL}; }}
+QPushButton#segment {{ color: {MUTED}; background: {PANEL}; border-color: {PANEL}; }}
+QPushButton#segment:hover {{ color: {TEXT}; }}
+QPushButton#segment:checked {{ color: {TEXT}; background: {CONTROL}; border-color: {CONTROL}; }}
+QPushButton#segment:focus {{ border-color: {TEXT}; }}
+
+QComboBox, QSpinBox {{ min-height: 20px; padding: 6px 10px; color: {TEXT}; background: {CONTROL};
+                       border: 2px solid {CONTROL}; border-radius: 5px; }}
+QComboBox:hover, QSpinBox:hover {{ border-color: {LINE}; }}
+QComboBox:focus, QSpinBox:focus {{ border-color: {TEXT}; }}
+QComboBox:disabled, QSpinBox:disabled {{ color: {OFF}; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox::down-arrow {{ image: url("{_CHEVRON}"); width: 12px; height: 12px; }}
+QComboBox QAbstractItemView {{ color: {TEXT}; background: {CONTROL}; border: 1px solid {LINE};
+                               selection-background-color: {RED}; selection-color: {TEXT}; outline: none; }}
+
+QSlider {{ min-height: 22px; }}
+QSlider#bokeh {{ min-height: 48px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {RED}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 12px; margin: -6px 0; background: {TEXT}; border: 2px solid {TEXT}; border-radius: 8px; }}
+QSlider::handle:horizontal:focus {{ background: {RED}; }}
+QScrollBar:vertical {{ width: 10px; background: transparent; }}
+QScrollBar::handle:vertical {{ min-height: 32px; background: {LINE}; border-radius: 5px; }}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ height: 0; background: none; }}
 """
 
 
@@ -33,38 +70,179 @@ def apply_theme(app: QApplication) -> None:
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
     p, R = QPalette(), QPalette.ColorRole
-    for role, color in ((R.Window, BODY), (R.WindowText, TEXT), (R.Base, SHADOW), (R.AlternateBase, PANEL),
-                        (R.Text, TEXT), (R.Button, PANEL), (R.ButtonText, TEXT), (R.PlaceholderText, MUTED),
-                        (R.Highlight, MARK), (R.HighlightedText, SHADOW)):
+    for role, color in ((R.Window, WINDOW), (R.WindowText, TEXT), (R.Base, CONTROL), (R.Text, TEXT),
+                        (R.Button, CONTROL), (R.ButtonText, TEXT), (R.Highlight, RED), (R.HighlightedText, TEXT)):
         p.setColor(role, QColor(color))
     for role in (R.WindowText, R.Text, R.ButtonText):
-        p.setColor(QPalette.ColorGroup.Disabled, role, QColor("#94979a"))
+        p.setColor(QPalette.ColorGroup.Disabled, role, QColor(OFF))
     app.setPalette(p)
     app.setStyleSheet(QSS)
 
 
-class Segments(QWidget):
-    """Row of mutually exclusive buttons."""
+class IgnoreWheel(QObject):
+    """Scrolling the panel must not change the sliders and lists that pass under the mouse."""
+    def eventFilter(self, _, e):
+        if e.type() == QEvent.Type.Wheel:
+            e.ignore()
+            return True
+        return False
+
+
+class Choice(QWidget):
+    """Mutually exclusive buttons."""
     changed = Signal(str)
 
-    def __init__(self, options):
+    def __init__(self, buttons, columns: int, spacing: int = 0):
         super().__init__()
         self._group = QButtonGroup(self)
-        row = QHBoxLayout(self); row.setContentsMargins(0, 0, 0, 0); row.setSpacing(0)
-        self._buttons = {}
-        for text in options:
-            b = QPushButton(text); b.setObjectName("segment"); b.setCheckable(True)
-            self._group.addButton(b); row.addWidget(b)
-            self._buttons[text] = b
-        next(iter(self._buttons.values())).setChecked(True)
+        grid = QGridLayout(self); grid.setContentsMargins(0, 0, 0, 0); grid.setSpacing(spacing)
+        self.buttons = {b.text(): b for b in buttons}
+        for i, b in enumerate(self.buttons.values()):
+            b.setCheckable(True)
+            self._group.addButton(b); grid.addWidget(b, i // columns, i % columns)
+        next(iter(self.buttons.values())).setChecked(True)
         self._group.buttonToggled.connect(lambda b, on: on and self.changed.emit(b.text()))
 
     def currentText(self) -> str:
         return self._group.checkedButton().text()
 
     def setCurrentText(self, text: str) -> None:
-        if text in self._buttons:
-            self._buttons[text].setChecked(True)
+        if text in self.buttons:
+            self.buttons[text].setChecked(True)
+
+
+def segment(text: str) -> QPushButton:
+    b = QPushButton(text); b.setObjectName("segment")
+    return b
+
+
+class EffectTile(QPushButton):
+    """Shows what the effect does to a small scene. Image and colour show the user's own choice."""
+    LIGHTS = ((.12, .24, "#e8b36a"), (.27, .52, "#8fa6bd"), (.78, .2, "#e8b36a"), (.9, .5, "#c96a5c"), (.66, .42, "#8fa6bd"))
+
+    def __init__(self, name: str, label: str, mode: str):
+        super().__init__(name)
+        self.label, self.mode = label, mode
+        self.color = QColor("#40b100")
+        self.image: QPixmap | None = None
+        self.setMinimumSize(130, 104)
+
+    def sizeHint(self) -> QSize:
+        return QSize(146, 104)
+
+    def paintEvent(self, _):
+        g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        g.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(3, 3, -3, -25)
+        clip = QPainterPath(); clip.addRoundedRect(r, 5, 5)
+        g.save(); g.setClipPath(clip)
+        self._background(g, r)
+        self._person(g, r)
+        g.restore()
+        picked = self.isChecked()
+        if picked or self.underMouse() or self.hasFocus():
+            g.setBrush(Qt.BrushStyle.NoBrush)
+            g.setPen(QPen(QColor(TEXT if self.hasFocus() else RED if picked else LINE), 3 if picked else 2))
+            g.drawRoundedRect(r, 5, 5)
+        f = self.font(); f.setBold(picked); g.setFont(f)
+        g.setPen(QColor(TEXT if picked else MUTED))
+        g.drawText(QRectF(0, self.height() - 21, self.width(), 21), Qt.AlignmentFlag.AlignCenter, self.label)
+
+    def _background(self, g, r):
+        at = lambda x, y: QPointF(r.x() + r.width() * x, r.y() + r.height() * y)
+        g.setPen(Qt.PenStyle.NoPen)
+        if self.mode == "color":
+            g.fillRect(r, self.color)
+        elif self.mode == "image" and self.image:
+            pm = self.image
+            k = max(r.width() / pm.width(), r.height() / pm.height())
+            w, h = r.width() / k, r.height() / k
+            g.drawPixmap(r, pm, QRectF((pm.width() - w) / 2, (pm.height() - h) / 2, w, h))
+        elif self.mode == "image":
+            sky = QLinearGradient(r.topLeft(), r.bottomLeft())
+            sky.setColorAt(0, QColor("#6f8ea8")); sky.setColorAt(1, QColor("#d9c3a5"))
+            g.fillRect(r, sky)
+            for pts, c in ((((0, .62), (.25, .3), (.55, .75), (.8, .38), (1, .6), (1, 1), (0, 1)), "#54646f"),
+                           (((0, .85), (.4, .7), (1, .88), (1, 1), (0, 1)), "#37444c")):
+                g.setBrush(QColor(c)); g.drawPolygon(QPolygonF([at(*p) for p in pts]))
+        else:
+            blur = self.mode == "blur"
+            g.fillRect(r, QColor("#4a4a50"))
+            if not blur:                                              # shelves: detail the blur makes disappear
+                g.setPen(QPen(QColor("#77777e"), 1.5))
+                for y in (.34, .62):
+                    g.drawLine(at(0, y), at(1, y))
+                g.setPen(Qt.PenStyle.NoPen)
+            for x, y, c in self.LIGHTS:
+                q = QColor(c); q.setAlpha(120 if blur else 255); g.setBrush(q)
+                size = r.height() * (.2 if blur else .045)
+                g.drawEllipse(at(x, y), size, size)
+
+    def _person(self, g, r):
+        cx, h = r.center().x(), r.height()
+        g.setPen(Qt.PenStyle.NoPen); g.setBrush(QColor("#ececee"))
+        g.drawEllipse(QPointF(cx, r.y() + h * .42), h * .17, h * .2)
+        g.drawRoundedRect(QRectF(cx - h * .38, r.y() + h * .68, h * .76, h * .6), h * .24, h * .24)
+
+
+class Switch(QCheckBox):
+    """Label on the left, on/off switch on the right."""
+    def __init__(self, text: str, checked: bool = False, tip: str = ""):
+        super().__init__(text)
+        self.setChecked(checked); self.setToolTip(tip)
+        self.setMinimumHeight(28)
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _):
+        g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        on, enabled = self.isChecked(), self.isEnabled()
+        g.setPen(QColor(TEXT if enabled else OFF))
+        g.drawText(self.rect().adjusted(0, 0, -46, 0), Qt.AlignmentFlag.AlignVCenter, self.text())
+        r = QRectF(self.width() - 39, self.height() / 2 - 10, 37, 20)
+        g.setPen(QPen(QColor(TEXT), 2) if self.hasFocus() else Qt.PenStyle.NoPen)
+        g.setBrush(QColor(LINE if not on or not enabled else RED)); g.drawRoundedRect(r, 10, 10)
+        g.setPen(Qt.PenStyle.NoPen); g.setBrush(QColor(TEXT if enabled else OFF))
+        g.drawEllipse(QPointF(r.right() - 10 if on else r.left() + 10, r.center().y()), 7, 7)
+
+
+class Level(QWidget):
+    """Slider with its name and value."""
+    def __init__(self, name: str, slider: QSlider, tip: str = ""):
+        super().__init__()
+        slider.setAccessibleName(name); self.setToolTip(tip)
+        value = QLabel(f"{slider.value()}%"); value.setObjectName("muted")
+        slider.valueChanged.connect(lambda v: value.setText(f"{v}%"))
+        top = QHBoxLayout(); top.addWidget(QLabel(name)); top.addStretch(); top.addWidget(value)
+        box = QVBoxLayout(self); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(2)
+        box.addLayout(top); box.addWidget(slider)
+
+
+class Section(QWidget):
+    """Group of settings that opens and closes."""
+    def __init__(self, name: str, body: QWidget, opened: bool = False):
+        super().__init__()
+        self.head = _SectionHead(name); self.head.setCheckable(True); self.head.setChecked(opened)
+        body.setVisible(opened); self.head.toggled.connect(body.setVisible)
+        box = QVBoxLayout(self); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(6)
+        box.addWidget(self.head); box.addWidget(body)
+
+
+class _SectionHead(QPushButton):
+    def sizeHint(self) -> QSize:
+        return QSize(200, 38)
+
+    def paintEvent(self, _):
+        g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        g.setPen(QPen(QColor(CONTROL), 1)); g.drawLine(0, 0, self.width(), 0)
+        f = QFont("Bahnschrift"); f.setPixelSize(15); f.setWeight(QFont.Weight.DemiBold); g.setFont(f)
+        g.setPen(QColor(TEXT)); g.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, self.text())
+        x, y, d = self.width() - 12, self.height() / 2, -3 if self.isChecked() else 3
+        g.setPen(QPen(QColor(TEXT if self.underMouse() else MUTED), 1.8))
+        g.drawPolyline(QPolygonF([QPointF(x - 5, y - d), QPointF(x, y + d), QPointF(x + 5, y - d)]))
+        if self.hasFocus():
+            g.setPen(QPen(QColor(TEXT), 2)); g.drawRoundedRect(QRectF(self.rect()).adjusted(1, 3, -1, -1), 4, 4)
 
 
 class BokehSlider(QSlider):
@@ -75,14 +253,13 @@ class BokehSlider(QSlider):
         super().__init__(Qt.Orientation.Horizontal)
         self.setRange(0, 100); self.setValue(value)
         self.setPageStep(10)
-        self.setMinimumSize(260, 44)
-        self.setAccessibleName("Intensidade do desfoque")
+        self.setObjectName("bokeh")
 
     def _x(self, value: float) -> float:
-        return 16 + (self.width() - 32) * value / 100
+        return 12 + (self.width() - 24) * value / 100
 
     def _drag(self, e):
-        self.setValue(QStyle.sliderValueFromPosition(0, 100, round(e.position().x()) - 16, self.width() - 32))
+        self.setValue(QStyle.sliderValueFromPosition(0, 100, round(e.position().x()) - 12, self.width() - 24))
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
@@ -97,15 +274,34 @@ class BokehSlider(QSlider):
 
     def paintEvent(self, _):
         g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
-        on = self.isEnabled()
         for i in range(self.DISCS):
             at = 100 * i / (self.DISCS - 1)
-            r, lit = 2 + 10 * i / (self.DISCS - 1), on and at <= self.value()
-            g.setPen(QPen(QColor(MARK if lit else LINE), 1.5))
-            fill = QColor(MARK); fill.setAlpha(110)
-            g.setBrush(fill if lit else Qt.BrushStyle.NoBrush)
-            g.drawEllipse(QPointF(self._x(at), 16), r, r)
-        g.setPen(QPen(QColor(LINE), 2)); g.drawLine(QPointF(16, 37), QPointF(self.width() - 16, 37))
-        x = self._x(self.value())
-        g.setPen(QPen(QColor(MARK if self.hasFocus() else TEXT), 2)); g.setBrush(QColor(TEXT if on else LINE))
-        g.drawRoundedRect(QRectF(x - 4, 31, 8, 12), 2, 2)
+            r, lit = 2 + 9 * i / (self.DISCS - 1), at <= self.value()
+            fill = QColor(TEXT); fill.setAlpha(90)
+            g.setPen(QPen(QColor(TEXT if lit else LINE), 1.4)); g.setBrush(fill if lit else Qt.BrushStyle.NoBrush)
+            g.drawEllipse(QPointF(self._x(at), 14), r, r)
+        x, y = self._x(self.value()), 38
+        g.setPen(QPen(QColor(LINE), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        g.drawLine(QPointF(self._x(0), y), QPointF(self._x(100), y))
+        g.setPen(QPen(QColor(RED), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        g.drawLine(QPointF(self._x(0), y), QPointF(x, y))
+        g.setPen(QPen(QColor(TEXT), 2)); g.setBrush(QColor(RED if self.hasFocus() else TEXT))
+        g.drawEllipse(QPointF(x, y), 7, 7)
+
+
+class StatusDot(QWidget):
+    COLORS = {"ok": OK, "warn": WARN}
+
+    def __init__(self):
+        super().__init__()
+        self.state = "idle"; self.setFixedSize(12, 12)
+
+    def set(self, state: str) -> None:
+        if state != self.state:
+            self.state = state; self.update()
+
+    def paintEvent(self, _):
+        if self.state not in self.COLORS:
+            return
+        g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        g.setPen(Qt.PenStyle.NoPen); g.setBrush(QColor(self.COLORS[self.state])); g.drawEllipse(1, 1, 10, 10)

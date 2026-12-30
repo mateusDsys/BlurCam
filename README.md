@@ -116,7 +116,7 @@ Para enquadramento de busto (webcam de mesa), **ResNet50 + 288 + estabilizador**
 - **Recorte reforçado** (padrão ligado): o RVM também lê a imagem espelhada e as duas máscaras são combinadas. Menos buracos (fone, cabelo) e menos tremor na borda.
 - **Ver máscara**: mostra o recorte em preto e branco, para diagnosticar falhas.
 - **Mostrar prévia**: desmarque para economizar recursos. A câmera virtual continua recebendo a imagem.
-- **Resetar estado temporal**: zera a memória recorrente, por exemplo depois de uma mudança brusca de cena.
+- **Reiniciar o recorte**: zera a memória recorrente, por exemplo depois de uma mudança brusca de cena.
 
 ## Roadmap
 
