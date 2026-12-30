@@ -7,10 +7,10 @@ Saída para qualquer app (Discord, OBS, Zoom, Teams, Meet) pela **OBS Virtual Ca
 
 Dê dois cliques em `iniciar.bat`. Se quiser, crie um atalho para ele usando `assets/icon.ico`.
 
-1. Escolha a câmera, o formato (1080p 60 / 1440p 30) e o modelo → **Iniciar**.
+1. Na primeira vez, o app mede a velocidade do PC e escolhe o formato e o modelo sozinho. Escolha a câmera → **Iniciar**.
 2. No app de chamada/stream, selecione a câmera **"OBS Virtual Camera"**.
-3. Ajuste efeito, intensidade do desfoque e firmeza da borda ao vivo.
-4. Para economizar recursos, desmarque **Mostrar preview**: a imagem continua indo normalmente para a câmera virtual (Meet etc.). Minimizar o app também pausa a preview.
+3. Ajuste o efeito e a intensidade do desfoque ao vivo. O modo **Avançado** (botão no topo ou F7) mostra todos os ajustes.
+4. Para economizar recursos, desmarque **Mostrar prévia** (Avançado → Diagnóstico): a imagem continua indo normalmente para a câmera virtual (Meet etc.). Minimizar o app também pausa a preview.
 
 Requisito: OBS Studio instalado (só pelo driver da câmera virtual; o OBS não precisa estar aberto).
 
@@ -58,6 +58,26 @@ Decisões principais:
 | **Recorte reforçado (flip TTA)** | O RVM recebe o quadro e sua versão espelhada num lote de 2 (cada um com seu estado recorrente), e as duas máscaras são somadas e divididas por 2 depois de desespelhar. Erros que só aparecem numa das leituras se cancelam. Na mesma sequência ao vivo: buracos −21% a −57%, ilhas até −43%, cintilação da borda −14%. Custa ~3 ms com resolução interna 288 e ~8 ms com 512. Avaliei modelos mais novos (MatAnyone 2, SAM2Matting, BiRefNet): ou não rodam em tempo real, ou exigem PyTorch/CUDA, ou têm licença não comercial. |
 | **Sessão recriada ao trocar a resolução interna** | O DirectML só gera os kernels rápidos para o primeiro formato de tensor que a sessão vê. Trocar de tamanho sem recriar deixava tudo ~2,5× mais lento (28 ms contra 11 ms). |
 
+## Detecção automática
+
+`autotune.py` roda o grafo de verdade na GPU, da melhor qualidade para a mais leve, e fica com a primeira opção que usa até 80% do tempo de cada quadro. Não usa lista de placas: uma GPU nova funciona sem atualizar nada, e memória compartilhada, limite de energia e driver já entram na medida.
+
+- Roda na primeira vez, no botão **Detectar melhor configuração** e quando a GPU ou o processador mudam.
+- Quem mexe em formato, modelo, resolução interna ou recorte reforçado passa a ter uma escolha manual, que não é sobrescrita. O `settings.json` de versões anteriores também é mantido.
+- O formato **Personalizado** aceita largura, altura e fps. Se a câmera não tiver o formato pedido (muitas não têm 540p), o app captura no 16:9 mais próximo e reduz antes da IA; o que está valendo aparece em Diagnóstico.
+
+Na Radeon 740M (integrada do Ryzen 5 8500G) leva ~11 s e escolhe 540p 30, MobileNetV3, resolução interna 216.
+
+| Radeon 740M, resolução interna 288 | MobileNetV3 | MobileNetV3 + reforçado | ResNet50 + reforçado |
+|---|---|---|---|
+| 720p | 37–40 ms | 59 ms | 95 ms |
+| 1080p | 56 ms | 85 ms | 119 ms |
+| 1440p | 84 ms | 139 ms | 181 ms |
+
+## Testes
+
+`.venv\Scripts\python -m unittest discover -s tests`. Não precisam de GPU, câmera, OBS nem dos modelos: o motor roda na CPU com um modelo minúsculo criado pelo próprio teste.
+
 ## Desempenho medido (RX 9070 XT, 5800X3D, Fifine K420)
 
 | Formato | Modelo | IA+composição | Latência captura→câmera virtual |
@@ -95,7 +115,7 @@ Para enquadramento de busto (webcam de mesa), **ResNet50 + 288 + estabilizador**
 - **Luz do fundo na borda** (padrão 30): light wrap. Mistura o fundo na borda do recorte. Suba se parecer recortado e colado; baixe se a borda ficar com a cor do fundo demais.
 - **Recorte reforçado** (padrão ligado): o RVM também lê a imagem espelhada e as duas máscaras são combinadas. Menos buracos (fone, cabelo) e menos tremor na borda.
 - **Ver máscara**: mostra o recorte em preto e branco, para diagnosticar falhas.
-- **Mostrar preview**: desmarque para economizar recursos. A câmera virtual continua recebendo a imagem.
+- **Mostrar prévia**: desmarque para economizar recursos. A câmera virtual continua recebendo a imagem.
 - **Resetar estado temporal**: zera a memória recorrente, por exemplo depois de uma mudança brusca de cena.
 
 ## Roadmap

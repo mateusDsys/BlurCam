@@ -115,7 +115,8 @@ class Pipeline(threading.Thread):
             cam = Camera(self.cfg.camera_index, self.cfg.width, self.cfg.height, self.cfg.fps)
             cam.start()
             w, h = cam.width, cam.height
-            self.stats.resolution = f"{w}x{h} @ {cam.fps:.0f} ({cam.fourcc})"
+            self.stats.resolution = f"{w}x{h} @ {cam.fps:.0f} ({cam.fourcc})" + (
+                "" if cam.native == (w, h) else f", captura em {cam.native[0]}x{cam.native[1]}")
 
             # warm-up: DirectML compiles kernels for the shape on the first run
             self.stats.status = "aquecendo GPU..."

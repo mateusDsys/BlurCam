@@ -9,14 +9,16 @@ from dataclasses import asdict
 import cv2
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QLabel, QMainWindow, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout,
+    QHBoxLayout, QLabel, QMainWindow, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from .autotune import AutoTuner, Candidate, gpu_name, hardware_id
 from .capture import list_cameras
 from .engine import ROOT, EffectParams
+from .theme import BokehSlider, Segments, apply_theme
 
 cv2.setNumThreads(1)   # small preview images: OpenCV's 16-thread pool only added spin overhead
 from .pipeline import Pipeline, PipelineConfig
@@ -27,8 +29,15 @@ ICON_PATH = os.path.join(ROOT, "assets", "icon.ico")
 PRESETS = {
     "1440p 30 fps": (2560, 1440, 30),
     "1080p 60 fps": (1920, 1080, 60),
+    "1080p 30 fps": (1920, 1080, 30),
     "720p 60 fps": (1280, 720, 60),
+    "720p 30 fps": (1280, 720, 30),
+    "540p 30 fps": (960, 540, 30),
+    "360p 30 fps": (640, 360, 30),
 }
+CUSTOM = "Personalizado"
+SIMPLE, ADVANCED = "Simples", "Avançado"
+READY = "Clique em Iniciar para ver sua câmera"
 MODELS = {"Qualidade máxima (ResNet50)": "resnet50", "Rápido (MobileNetV3)": "mobilenetv3"}
 MODES = {"Desfoque": "blur", "Imagem de fundo": "image", "Cor sólida (chroma)": "color", "Desligado": "off"}
 # 288 measured best for upper-body webcam framing (fewest holes/islands); 384/512 help when the whole body is small in frame
@@ -42,6 +51,19 @@ def slider(lo=0, hi=100, val=50) -> QSlider:
     return s
 
 
+def spin(lo: int, hi: int, val: int, step: int = 1, suffix: str = "") -> QSpinBox:
+    s = QSpinBox()
+    s.setRange(lo, hi)
+    s.setSingleStep(step)
+    s.setValue(val)
+    s.setSuffix(suffix)
+    return s
+
+
+def key_of(options: dict, value) -> str:
+    return next(k for k, v in options.items() if v == value)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -51,87 +73,127 @@ class MainWindow(QMainWindow):
         self.params = EffectParams()
         self.bg_path: str | None = None
         self.bg_color = (0, 177, 64)
+        self.tuner: AutoTuner | None = None
+        # hardware the current settings were measured on; None = chosen by the user, "" = still to be measured
+        self.tuned_for: str | None = ""
 
-        self.preview = QLabel("Clique em Iniciar")
+        self.preview = QLabel(READY); self.preview.setObjectName("preview")
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumSize(800, 450)
-        self.preview.setStyleSheet("background:#111;color:#888;font-size:16px")
+        self.preview.setMinimumSize(560, 315)
 
-        # --- source group ---
-        self.cam_box = QComboBox()
-        self.cam_box.addItems(list_cameras())
-        self.preset_box = QComboBox(); self.preset_box.addItems(PRESETS)
+        # --- always visible: what a call needs ---
+        title = QLabel("BlurCam"); title.setObjectName("title")
+        self.ui_box = Segments((SIMPLE, ADVANCED))
+        self.ui_box.setToolTip("F7 alterna entre os modos")
+        self.ui_box.changed.connect(self._show_ui)
+        QShortcut(QKeySequence("F7"), self, activated=lambda: self.ui_box.setCurrentText(
+            SIMPLE if self.ui_box.currentText() == ADVANCED else ADVANCED))
+        self.cam_box = QComboBox(); self.cam_box.addItems(list_cameras()); self.cam_box.setMinimumWidth(220)
+        self.mode_box = Segments(MODES)
+        self.blur_sl = BokehSlider(60)
+        self.img_btn = QPushButton("Escolher imagem..."); self.img_btn.clicked.connect(self.pick_image)
+        self.color_btn = QPushButton("Escolher cor..."); self.color_btn.clicked.connect(self.pick_color)
+        self.start_btn = QPushButton("Iniciar"); self.start_btn.setObjectName("start")
+        self.start_btn.clicked.connect(self.toggle)
+        self.tune_btn = QPushButton("Detectar melhor configuração"); self.tune_btn.clicked.connect(self.start_tuning)
+        self.status_lbl = QLabel(""); self.status_lbl.setObjectName("status"); self.status_lbl.setWordWrap(True)
+        self.status_lbl.setMinimumHeight(36)
+
+        # --- advanced panel ---
+        self.preset_box = QComboBox(); self.preset_box.addItems([*PRESETS, CUSTOM])
+        self.custom_w = spin(320, 3840, 1280, 16)
+        self.custom_h = spin(240, 2160, 720, 8)
+        self.custom_fps = spin(5, 120, 30, 5, " fps")
+        self.custom_row = QWidget()
+        row = QHBoxLayout(self.custom_row); row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.custom_w, 1); row.addWidget(QLabel("x")); row.addWidget(self.custom_h, 1)
+        row.addWidget(self.custom_fps, 1)
         self.model_box = QComboBox(); self.model_box.addItems(MODELS)
-        self.vcam_chk = QCheckBox("Enviar para câmera virtual (OBS Virtual Camera)"); self.vcam_chk.setChecked(True)
-        self.start_btn = QPushButton("Iniciar"); self.start_btn.clicked.connect(self.toggle)
-        src = QFormLayout()
-        src.addRow("Câmera", self.cam_box)
-        src.addRow("Formato", self.preset_box)
-        src.addRow("Modelo de IA", self.model_box)
-        src.addRow(self.vcam_chk)
-        src.addRow(self.start_btn)
-        g_src = QGroupBox("Fonte (aplica ao reiniciar)"); g_src.setLayout(src)
-
-        # --- effect group (live) ---
-        self.mode_box = QComboBox(); self.mode_box.addItems(MODES)
-        self.blur_sl = slider(val=60)
+        self.quality_box = QComboBox(); self.quality_box.addItems(QUALITY)
+        self.vcam_chk = QCheckBox("Enviar para a câmera virtual do OBS"); self.vcam_chk.setChecked(True)
+        self.mirror_chk = QCheckBox("Espelhar a imagem")
+        self.tta_chk = QCheckBox("Recorte reforçado (usa mais GPU)")
+        self.tta_chk.setToolTip("A IA também lê a imagem espelhada: menos buracos e menos tremor na borda")
+        self.tta_chk.setChecked(True)
         self.edge_sl = slider(val=15)
         self.fgr_sl = slider(val=0)
         self.stab_sl = slider(val=50)
         self.wrap_sl = slider(val=30)
-        self.bokeh_chk = QCheckBox("Desfoque tipo lente (luzes viram bolinhas de bokeh)")
+        self.bokeh_chk = QCheckBox("Desfoque tipo lente (luzes viram bolinhas)")
         self.bokeh_chk.setChecked(True)
-        self.mask_chk = QCheckBox("Ver máscara (diagnóstico)")
-        self.preview_chk = QCheckBox("Mostrar preview (desligue para economizar recursos)")
+        self.mask_chk = QCheckBox("Ver máscara")
+        self.preview_chk = QCheckBox("Mostrar prévia (desligue para poupar o PC)")
         self.preview_chk.setChecked(True)
         self.preview_chk.toggled.connect(self._preview_toggled)
-        self.quality_box = QComboBox(); self.quality_box.addItems(QUALITY)
-        self.tta_chk = QCheckBox("Recorte reforçado (lê a imagem espelhada também, +3 ms)")
-        self.tta_chk.setChecked(True)
-        self.mirror_chk = QCheckBox("Espelhar")
-        self.img_btn = QPushButton("Escolher imagem..."); self.img_btn.clicked.connect(self.pick_image)
-        self.color_btn = QPushButton("Escolher cor..."); self.color_btn.clicked.connect(self.pick_color)
         self.reset_btn = QPushButton("Resetar estado temporal da IA"); self.reset_btn.clicked.connect(
             lambda: self.pipeline and self.pipeline.reset_state())
-        fx = QFormLayout()
-        fx.addRow("Efeito", self.mode_box)
-        fx.addRow("Intensidade do desfoque", self.blur_sl)
-        fx.addRow(self.bokeh_chk)
-        fx.addRow("Firmeza da borda", self.edge_sl)
-        fx.addRow("Remover reflexo de cor na borda", self.fgr_sl)
-        fx.addRow("Estabilização da borda", self.stab_sl)
-        fx.addRow("Luz do fundo na borda", self.wrap_sl)
-        fx.addRow("Resolução interna da IA", self.quality_box)
-        fx.addRow(self.img_btn)
-        fx.addRow(self.color_btn)
-        fx.addRow(self.tta_chk)
-        fx.addRow(self.mirror_chk)
-        fx.addRow(self.mask_chk)
-        fx.addRow(self.preview_chk)
-        fx.addRow(self.reset_btn)
-        g_fx = QGroupBox("Efeito (ao vivo)"); g_fx.setLayout(fx)
-
-        for w in (self.mode_box, self.quality_box):
-            w.currentIndexChanged.connect(self.push_params)
-        self.bokeh_chk.toggled.connect(self.push_params)
-        for w in (self.blur_sl, self.edge_sl, self.fgr_sl, self.stab_sl, self.wrap_sl):
-            w.valueChanged.connect(self.push_params)
-        self.mirror_chk.toggled.connect(self.push_params)
-        self.tta_chk.toggled.connect(self.push_params)
-        self.mask_chk.toggled.connect(self.push_params)
-
-        self.stats_lbl = QLabel("")
-        self.stats_lbl.setStyleSheet("font-family:Consolas;font-size:12px")
+        self.stats_lbl = QLabel("Clique em Iniciar para ver as medições.")
         self.stats_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.stats_lbl.setWordWrap(True)
 
-        side = QVBoxLayout()
-        side.addWidget(g_src); side.addWidget(g_fx); side.addWidget(self.stats_lbl); side.addStretch()
-        side_w = QWidget(); side_w.setLayout(side); side_w.setFixedWidth(380)
-        root = QHBoxLayout(); root.addWidget(self.preview, 1); root.addWidget(side_w)
-        c = QWidget(); c.setLayout(root); self.setCentralWidget(c)
+        self.tabs = QTabWidget(); self.tabs.setFixedWidth(380)
+
+        def tab(name: str, *rows) -> QFormLayout:
+            page = QWidget(); form = QFormLayout(page)
+            form.setRowWrapPolicy(QFormLayout.WrapAllRows); form.setVerticalSpacing(10)
+            for r in rows:
+                form.addRow(*r) if isinstance(r, tuple) else form.addRow(r)
+            self.tabs.addTab(page, name)
+            return form
+
+        self.src_form = tab("Vídeo", ("Formato", self.preset_box), ("Tamanho", self.custom_row),
+                            self.vcam_chk, self.mirror_chk)
+        tab("Recorte", ("Modelo de IA", self.model_box), ("Resolução interna da IA", self.quality_box), self.tta_chk,
+            ("Firmeza da borda", self.edge_sl), ("Estabilização da borda", self.stab_sl))
+        tab("Fundo", self.bokeh_chk, ("Luz do fundo na borda", self.wrap_sl),
+            ("Remover reflexo de cor na borda", self.fgr_sl))
+        tab("Diagnóstico", self.preview_chk, self.mask_chk, self.reset_btn, self.stats_lbl)
+
+        head = QHBoxLayout()
+        head.addWidget(title); head.addStretch(); head.addWidget(self.ui_box)
+        middle = QHBoxLayout(); middle.addWidget(self.preview, 1); middle.addWidget(self.tabs)
+        effect = QHBoxLayout(); effect.setSpacing(16)
+        effect.addWidget(self.mode_box); effect.addWidget(self.blur_sl, 1)
+        effect.addWidget(self.img_btn); effect.addWidget(self.color_btn); effect.addStretch()
+        source = QHBoxLayout(); source.setSpacing(16)
+        source.addWidget(QLabel("Câmera")); source.addWidget(self.cam_box); source.addWidget(self.tune_btn)
+        source.addWidget(self.status_lbl, 1)
+        controls = QVBoxLayout(); controls.addLayout(effect); controls.addLayout(source)
+        foot = QHBoxLayout(); foot.setSpacing(24)
+        foot.addLayout(controls, 1); foot.addWidget(self.start_btn, 0, Qt.AlignVCenter)
+        c = QWidget(); root = QVBoxLayout(c); root.setContentsMargins(16, 12, 16, 14); root.setSpacing(12)
+        root.addLayout(head); root.addLayout(middle, 1); root.addLayout(foot)
+        self.setCentralWidget(c)
+        c.setFocusPolicy(Qt.ClickFocus); c.setFocus()    # no button looks picked until Tab is used
+
+        self.mode_box.changed.connect(self._show_mode_controls)
+        self.mode_box.changed.connect(self.push_params)
+        self.quality_box.currentIndexChanged.connect(self.push_params)
+        for w in (self.blur_sl, self.edge_sl, self.fgr_sl, self.stab_sl, self.wrap_sl):
+            w.valueChanged.connect(self.push_params)
+        for w in (self.bokeh_chk, self.mirror_chk, self.tta_chk, self.mask_chk):
+            w.toggled.connect(self.push_params)
+        self._show_mode_controls()
+        self._show_ui()
+
+        self.preset_box.currentTextChanged.connect(self._show_custom_row)
+        self._show_custom_row()
+        self.measured_controls = (self.preset_box, self.custom_w, self.custom_h, self.custom_fps,
+                                  self.model_box, self.quality_box, self.tta_chk)
+        for w in (self.preset_box, self.model_box, self.quality_box):
+            w.currentIndexChanged.connect(self._chosen_by_user)
+        for w in (self.custom_w, self.custom_h, self.custom_fps):
+            w.valueChanged.connect(self._chosen_by_user)
+        self.tta_chk.toggled.connect(self._chosen_by_user)
 
         self.load_settings()
+        # these are only read when the pipeline starts, so a change while running restarts it
+        for w in (self.cam_box, self.preset_box, self.model_box):
+            w.currentIndexChanged.connect(self._restart_if_running)
+        for w in (self.custom_w, self.custom_h, self.custom_fps):
+            w.setKeyboardTracking(False)             # only when the number is complete, not at each digit
+            w.valueChanged.connect(self._restart_if_running)
+        self.vcam_chk.toggled.connect(self._restart_if_running)
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(33)
 
     # ---------- settings ----------
@@ -141,10 +203,17 @@ class MainWindow(QMainWindow):
                 s = json.load(f)
         except Exception:
             return
+        try:
+            for box, v in zip((self.custom_w, self.custom_h, self.custom_fps), s["custom"], strict=True):
+                box.setValue(v)
+        except (KeyError, TypeError, ValueError):
+            pass                                     # file from an older version, or edited by hand
         for box, key in ((self.cam_box, "camera"), (self.preset_box, "preset"), (self.model_box, "model"),
-                         (self.mode_box, "mode"), (self.quality_box, "quality")):
+                         (self.quality_box, "quality")):
             if key in s and box.findText(s[key]) >= 0:
                 box.setCurrentText(s[key])
+        self.mode_box.setCurrentText(s.get("mode", ""))
+        self.ui_box.setCurrentText(s.get("ui", ADVANCED))    # files from older versions: keep every control in view
         self.blur_sl.setValue(s.get("blur", 60)); self.edge_sl.setValue(s.get("edge", 15))
         self.fgr_sl.setValue(s.get("fgr", 0)); self.mirror_chk.setChecked(s.get("mirror", False))
         self.tta_chk.setChecked(s.get("tta", True))
@@ -153,6 +222,7 @@ class MainWindow(QMainWindow):
         self.preview_chk.setChecked(s.get("preview", True))
         self.vcam_chk.setChecked(s.get("vcam", True))
         self.bg_path = s.get("bg_path"); self.bg_color = tuple(s.get("bg_color", self.bg_color))
+        self.tuned_for = s.get("tuned_for")          # last: setting the controls above marks them as user-chosen
 
     def save_settings(self):
         s = dict(camera=self.cam_box.currentText(), preset=self.preset_box.currentText(),
@@ -162,9 +232,85 @@ class MainWindow(QMainWindow):
                  wrap=self.wrap_sl.value(), bokeh=self.bokeh_chk.isChecked(),
                  preview=self.preview_chk.isChecked(),
                  mirror=self.mirror_chk.isChecked(), tta=self.tta_chk.isChecked(), vcam=self.vcam_chk.isChecked(),
-                 bg_path=self.bg_path, bg_color=list(self.bg_color))
+                 bg_path=self.bg_path, bg_color=list(self.bg_color),
+                 custom=[self.custom_w.value(), self.custom_h.value(), self.custom_fps.value()],
+                 tuned_for=self.tuned_for, ui=self.ui_box.currentText())
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2, ensure_ascii=False)
+
+    # ---------- simple / advanced ----------
+    def _show_ui(self, *_):
+        advanced = self.ui_box.currentText() == ADVANCED
+        self.tabs.setVisible(advanced)
+        if not advanced:                             # their switches are in the panel being hidden
+            self.mask_chk.setChecked(False)
+            self.preview_chk.setChecked(True)
+
+    def _show_mode_controls(self, *_):
+        mode = MODES[self.mode_box.currentText()]
+        self.blur_sl.setVisible(mode == "blur")
+        self.img_btn.setVisible(mode == "image")
+        self.color_btn.setVisible(mode == "color")
+
+    # ---------- format and automatic configuration ----------
+    def selected_format(self) -> tuple[int, int, int]:
+        if self.preset_box.currentText() == CUSTOM:
+            return self.custom_w.value() & ~1, self.custom_h.value() & ~1, self.custom_fps.value()   # NV12: even sides
+        return PRESETS[self.preset_box.currentText()]
+
+    def _show_custom_row(self, *_):
+        self.src_form.setRowVisible(self.custom_row, self.preset_box.currentText() == CUSTOM)
+
+    def _chosen_by_user(self, *_):
+        self.tuned_for = None
+        if not self.pipeline:
+            self.status_lbl.clear()
+
+    def tune_if_needed(self):
+        if self.tuned_for is not None and self.tuned_for != hardware_id():
+            self.start_tuning()
+
+    def start_tuning(self):
+        if self.tuner or self.pipeline:              # a running pipeline would share the GPU and spoil the timing
+            return
+        self.tuned_for = ""
+        self._set_tuning(True)
+        self.preview.setText("Escolhendo a melhor configuração para este PC.\nLeva alguns segundos.")
+        self.status_lbl.setText("Medindo a velocidade deste PC...")
+        self.tuner = AutoTuner()
+        self.tuner.start()
+
+    def _set_tuning(self, on: bool):
+        for w in (*self.measured_controls, self.start_btn, self.tune_btn):
+            w.setEnabled(not on)
+
+    def _refresh_tuning(self):
+        t = self.tuner
+        if not t.done:
+            if t.step:
+                self.status_lbl.setText(f"Medindo a velocidade deste PC: testando {t.step}...")
+            return
+        self.tuner = None
+        self._set_tuning(False)
+        self.preview.setText(READY)
+        if t.result is None:
+            self.status_lbl.setText(f"Não foi possível medir: {t.error}\nEscolha o formato manualmente.")
+            return
+        self.apply_candidate(t.result.candidate)
+        self.tuned_for = hardware_id()
+        fps = 1000 / t.result.ms
+        gpu = gpu_name() or "Este PC"
+        self.status_lbl.setText(
+            f"{gpu}: configurado para {self.preset_box.currentText()}. A IA chega a {fps:.0f} fps assim."
+            if t.result.fits else
+            f"{gpu}: mesmo na opção mais leve a IA chega a {fps:.0f} fps. O vídeo pode travar.")
+        self.save_settings()
+
+    def apply_candidate(self, c: Candidate):
+        self.preset_box.setCurrentText(key_of(PRESETS, (c.width, c.height, c.fps)))
+        self.model_box.setCurrentText(key_of(MODELS, c.model))
+        self.quality_box.setCurrentText(key_of(QUALITY, c.side))
+        self.tta_chk.setChecked(c.tta)
 
     # ---------- actions ----------
     def current_params(self) -> EffectParams:
@@ -211,7 +357,7 @@ class MainWindow(QMainWindow):
             self.start()
 
     def start(self):
-        w, h, fps = PRESETS[self.preset_box.currentText()]
+        w, h, fps = self.selected_format()
         cfg = PipelineConfig(camera_index=self.cam_box.currentIndex(), width=w, height=h, fps=fps,
                              model=MODELS[self.model_box.currentText()],
                              virtual_cam=self.vcam_chk.isChecked())
@@ -219,7 +365,7 @@ class MainWindow(QMainWindow):
         self.pipeline.set_background(self.bg_path)
         self.pipeline.set_color(self.bg_color)
         self.pipeline.start()
-        self.start_btn.setText("Parar")
+        self._show_running(True)
         self.save_settings()
 
     def stop(self):
@@ -227,17 +373,45 @@ class MainWindow(QMainWindow):
             self.pipeline.stop()
             self.pipeline.join(timeout=3)
             self.pipeline = None
-        self.start_btn.setText("Iniciar")
+            self.preview.clear()
+            self.preview.setText(READY)
+            self.status_lbl.clear()
+        self._show_running(False)
+
+    def _show_running(self, on: bool):
+        self.start_btn.setText("Parar" if on else "Iniciar")
+        self.start_btn.setProperty("running", on)
+        self.start_btn.style().unpolish(self.start_btn); self.start_btn.style().polish(self.start_btn)
+        self.tune_btn.setEnabled(not on)
+
+    def _restart_if_running(self, *_):
+        if self.pipeline:
+            self.stop()
+            self.start()
+
+    def _status_text(self, s) -> str:
+        if s.status != "rodando":
+            return s.status.capitalize()
+        text = f"Rodando a {s.out_fps:.0f} fps. "
+        if not self.vcam_chk.isChecked():
+            return text + "A câmera virtual está desligada."
+        if s.vcam.startswith("indisponível"):
+            return text + "Para usar em chamadas, instale o OBS Studio e reinicie o BlurCam."
+        return text + "Na chamada, escolha a câmera \"OBS Virtual Camera\"."
 
     def refresh(self):
+        if self.tuner:
+            self._refresh_tuning()
         p = self.pipeline
         if not p:
             return
         s = p.stats
         if s.status == "erro":
-            self.stats_lbl.setText(f"ERRO: {s.error}")
             self.stop()
+            self.stats_lbl.setText(f"Erro: {s.error}")
+            self.status_lbl.setText(f"Erro: {s.error}")
             return
+        self.status_lbl.setText(self._status_text(s))
         self.stats_lbl.setText(
             f"Status: {s.status}\nGPU: {s.provider}\nCâmera: {s.resolution}\n"
             f"FPS câmera/saída: {s.cam_fps:.1f} / {s.out_fps:.1f}\n"
@@ -268,13 +442,13 @@ class MainWindow(QMainWindow):
     def _show_preview_placeholder(self):
         self._last_shown = None
         self.preview.clear()
-        self.preview.setText("Preview desligada\n\nA câmera virtual continua recebendo a imagem normalmente.")
+        self.preview.setText("Prévia desligada\n\nA câmera virtual continua recebendo a imagem normalmente.")
 
     def _preview_toggled(self, on: bool):
         if not on:
             self._show_preview_placeholder()
         elif not self.pipeline:
-            self.preview.setText("Clique em Iniciar")
+            self.preview.setText(READY)
 
     def changeEvent(self, e):
         # minimised: pause the preview and slow the UI timer down; processing is not affected
@@ -283,6 +457,9 @@ class MainWindow(QMainWindow):
         super().changeEvent(e)
 
     def closeEvent(self, e):
+        if self.tuner:
+            self.tuner.cancel()
+            self.tuner.join(timeout=5)
         self.save_settings()
         self.stop()
         super().closeEvent(e)
@@ -296,7 +473,9 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("BlurCam")
     app.setWindowIcon(QIcon(ICON_PATH))
+    apply_theme(app)
     w = MainWindow()
     w.resize(1280, 760)
     w.show()
+    w.tune_if_needed()
     sys.exit(app.exec())

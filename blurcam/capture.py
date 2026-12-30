@@ -79,11 +79,18 @@ class Camera(threading.Thread):
             raise RuntimeError(f"Não foi possível abrir a câmera {index} (está em uso por outro app?)")
         self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)            # raw decoder output (NV12), no CPU conversion
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        self.cap.set(cv2.CAP_PROP_FPS, fps)
-        self.width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        self.height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        self.native = self._request(width, height, fps)
+        if self.native != (width, height):
+            # Many webcams have no 540p/360p and Windows then picks e.g. 4:3. Take a larger 16:9 mode instead.
+            for mode in ((1280, 720), (1920, 1080)):
+                if mode[0] >= width and mode[1] >= height and self._request(*mode, fps) == mode:
+                    break
+            else:
+                self._request(width, height, fps)
+            self.native = self._size()
+        # a larger frame is reduced to the requested size: the GPU work must be what was asked for (and measured)
+        nw, nh = self.native
+        self.width, self.height = (width, height) if nw >= width and nh >= height else (nw, nh)
         self.fps = self.cap.get(cv2.CAP_PROP_FPS) or fps
         fcc = int(self.cap.get(cv2.CAP_PROP_FOURCC))
         self.fourcc = "".join(chr((fcc >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00") or "MJPG"
@@ -95,8 +102,17 @@ class Camera(threading.Thread):
         self._running = True
         self.measured_fps = 0.0
 
+    def _size(self) -> tuple[int, int]:
+        return int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    def _request(self, width: int, height: int, fps: int) -> tuple[int, int]:
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.cap.set(cv2.CAP_PROP_FPS, fps)
+        return self._size()
+
     def _to_nv12(self, raw: np.ndarray) -> np.ndarray | None:
-        w, h = self.width, self.height
+        w, h = self.native
         n = raw.size
         if n == w * h * 3 // 2:                              # NV12 (normal case)
             return raw.reshape(h * 3 // 2, w)
@@ -112,6 +128,8 @@ class Camera(threading.Thread):
             ok, raw = self.cap.read()
             ts = time.perf_counter()
             frame = self._to_nv12(raw) if ok else None
+            if frame is not None and self.native != (self.width, self.height):
+                frame = shrink_nv12(frame, self.width, self.height)
             if frame is None:
                 time.sleep(0.005)
                 continue
@@ -138,6 +156,19 @@ class Camera(threading.Thread):
         self._running = False
         with self._cond:
             self._cond.notify_all()
+
+
+def shrink_nv12(nv12: np.ndarray, w: int, h: int) -> np.ndarray:
+    """Centre-crop to the w:h shape and reduce. w and h must be even and not larger than the frame."""
+    fh, fw = nv12.shape[0] * 2 // 3, nv12.shape[1]
+    scale = min(fw / w, fh / h)
+    cw, ch = int(w * scale) & ~1, int(h * scale) & ~1
+    x, y = (fw - cw) // 4 * 2, (fh - ch) // 4 * 2                    # even, so luma and chroma stay aligned
+    out = np.empty((h * 3 // 2, w), np.uint8)
+    out[:h] = cv2.resize(nv12[y:y + ch, x:x + cw], (w, h), interpolation=cv2.INTER_AREA)
+    uv = nv12[fh:].reshape(fh // 2, fw // 2, 2)[y // 2:(y + ch) // 2, x // 2:(x + cw) // 2]
+    out[h:] = cv2.resize(uv, (w // 2, h // 2), interpolation=cv2.INTER_AREA).reshape(h // 2, w)
+    return out
 
 
 def bgr_to_nv12(bgr: np.ndarray) -> np.ndarray:
