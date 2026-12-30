@@ -7,7 +7,7 @@ import os
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle,
+    QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle,
     QVBoxLayout, QWidget,
 )
 
@@ -24,6 +24,9 @@ QToolTip {{ color: {TEXT}; background: {CONTROL}; border: 1px solid {LINE}; padd
 #preview {{ background: #121213; border-radius: 8px; }}
 #panel {{ background: {PANEL}; border-radius: 8px; }}
 #panel QScrollArea, #scrolled {{ background: transparent; border: none; }}
+#option {{ background: {CONTROL}; border: 2px solid {CONTROL}; border-radius: 6px; }}
+#option:hover {{ border-color: {LINE}; }}
+#option[picked="true"] {{ background: #313135; border-color: {RED}; }}
 #heading {{ font-family: Bahnschrift; font-size: 15px; font-weight: 600; }}
 #muted {{ color: {MUTED}; }}
 
@@ -116,8 +119,102 @@ def segment(text: str) -> QPushButton:
     return b
 
 
-class EffectTile(QPushButton):
-    """Shows what the effect does to a small scene. Image and colour show the user's own choice."""
+class Options(QWidget):
+    """Mutually exclusive buttons, one below the other. The picked one shows its settings right under it."""
+    changed = Signal(str)
+
+    def __init__(self, items):
+        super().__init__()
+        self._group = QButtonGroup(self)
+        box = QVBoxLayout(self); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(6)
+        self.buttons, self.settings = {}, {}
+        for button, settings in items:
+            frame = QFrame(); frame.setObjectName("option")
+            inner = QVBoxLayout(frame); inner.setContentsMargins(0, 0, 0, 0); inner.setSpacing(0)
+            inner.addWidget(button)
+            if settings:
+                settings.layout().setContentsMargins(10, 4, 10, 10)
+                settings.hide(); inner.addWidget(settings)
+            button.setCheckable(True); self._group.addButton(button); box.addWidget(frame)
+            self.buttons[button.text()], self.settings[button.text()] = button, settings
+        self._group.buttonToggled.connect(self._toggled)
+        next(iter(self.buttons.values())).setChecked(True)
+
+    def _toggled(self, button, on: bool):
+        frame = button.parentWidget()
+        frame.setProperty("picked", on); frame.style().unpolish(frame); frame.style().polish(frame)
+        if self.settings[button.text()]:
+            self.settings[button.text()].setVisible(on)
+        if on:
+            self.changed.emit(button.text())
+
+    def currentText(self) -> str:
+        return self._group.checkedButton().text()
+
+    def setCurrentText(self, text: str) -> None:
+        if text in self.buttons:
+            self.buttons[text].setChecked(True)
+
+
+class Picks(QWidget):
+    """Row of small pictures or colours to choose from."""
+    picked = Signal(object)
+
+    def __init__(self, height: int):
+        super().__init__()
+        self._height, self._values = height, []
+        self._row = QHBoxLayout(self); self._row.setContentsMargins(0, 0, 0, 0); self._row.setSpacing(6)
+
+    def show_items(self, items, current) -> None:
+        """items: (value, name, QPixmap or QColor)."""
+        if [i[0] for i in items] != self._values:                     # else keep the buttons, and keyboard focus with them
+            self._values = [i[0] for i in items]
+            while self._row.count():
+                old = self._row.takeAt(0).widget(); old.hide(); old.deleteLater()
+            for value, name, look in items:
+                b = _Pick(look, self._height); b.setToolTip(name); b.setAccessibleName(name)
+                b.clicked.connect(lambda _=False, v=value: self.picked.emit(v))
+                self._row.addWidget(b)
+        for i, value in enumerate(self._values):
+            self._row.itemAt(i).widget().setChecked(value == current)
+        self.setVisible(bool(items))
+
+
+def _draw_cover(g, r: QRectF, pm: QPixmap) -> None:
+    k = max(r.width() / pm.width(), r.height() / pm.height())
+    w, h = r.width() / k, r.height() / k
+    g.drawPixmap(r, pm, QRectF((pm.width() - w) / 2, (pm.height() - h) / 2, w, h))
+
+
+class _Pick(QPushButton):
+    def __init__(self, look, height: int):
+        super().__init__()
+        self.look = look
+        self.setCheckable(True); self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setFixedHeight(height); self.setMinimumWidth(24)
+
+    def nextCheckState(self):
+        pass                                                          # the window decides, after applying the choice
+
+    def paintEvent(self, _):
+        g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        g.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(3, 3, -3, -3)
+        clip = QPainterPath(); clip.addRoundedRect(r, 4, 4)
+        g.save(); g.setClipPath(clip)
+        if isinstance(self.look, QPixmap):
+            _draw_cover(g, r, self.look)
+        else:
+            g.fillRect(r, self.look)
+        g.restore()
+        picked = self.isChecked()
+        g.setPen(QPen(QColor(TEXT if self.hasFocus() else RED if picked else TEXT if self.underMouse() else LINE),
+                      3 if picked else 1.5))
+        g.drawRoundedRect(r, 4, 4)
+
+
+class EffectButton(QPushButton):
+    """Name of the effect and what it does to a small scene. Image and colour show the user's own choice."""
     LIGHTS = ((.12, .24, "#e8b36a"), (.27, .52, "#8fa6bd"), (.78, .2, "#e8b36a"), (.9, .5, "#c96a5c"), (.66, .42, "#8fa6bd"))
 
     def __init__(self, name: str, label: str, mode: str):
@@ -125,28 +222,27 @@ class EffectTile(QPushButton):
         self.label, self.mode = label, mode
         self.color = QColor("#40b100")
         self.image: QPixmap | None = None
-        self.setMinimumSize(130, 104)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
     def sizeHint(self) -> QSize:
-        return QSize(146, 104)
+        return QSize(200, 48)
 
     def paintEvent(self, _):
         g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
         g.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        r = QRectF(self.rect()).adjusted(3, 3, -3, -25)
-        clip = QPainterPath(); clip.addRoundedRect(r, 5, 5)
+        r = QRectF(8, 7, 56, 34)
+        clip = QPainterPath(); clip.addRoundedRect(r, 4, 4)
         g.save(); g.setClipPath(clip)
         self._background(g, r)
         self._person(g, r)
         g.restore()
         picked = self.isChecked()
-        if picked or self.underMouse() or self.hasFocus():
-            g.setBrush(Qt.BrushStyle.NoBrush)
-            g.setPen(QPen(QColor(TEXT if self.hasFocus() else RED if picked else LINE), 3 if picked else 2))
-            g.drawRoundedRect(r, 5, 5)
+        if self.hasFocus():
+            g.setPen(QPen(QColor(TEXT), 2)); g.setBrush(Qt.BrushStyle.NoBrush)
+            g.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 4, 4)
         f = self.font(); f.setBold(picked); g.setFont(f)
-        g.setPen(QColor(TEXT if picked else MUTED))
-        g.drawText(QRectF(0, self.height() - 21, self.width(), 21), Qt.AlignmentFlag.AlignCenter, self.label)
+        g.setPen(QColor(TEXT))
+        g.drawText(self.rect().adjusted(76, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, self.label)
 
     def _background(self, g, r):
         at = lambda x, y: QPointF(r.x() + r.width() * x, r.y() + r.height() * y)
@@ -154,10 +250,7 @@ class EffectTile(QPushButton):
         if self.mode == "color":
             g.fillRect(r, self.color)
         elif self.mode == "image" and self.image:
-            pm = self.image
-            k = max(r.width() / pm.width(), r.height() / pm.height())
-            w, h = r.width() / k, r.height() / k
-            g.drawPixmap(r, pm, QRectF((pm.width() - w) / 2, (pm.height() - h) / 2, w, h))
+            _draw_cover(g, r, self.image)
         elif self.mode == "image":
             sky = QLinearGradient(r.topLeft(), r.bottomLeft())
             sky.setColorAt(0, QColor("#6f8ea8")); sky.setColorAt(1, QColor("#d9c3a5"))
@@ -169,13 +262,13 @@ class EffectTile(QPushButton):
             blur = self.mode == "blur"
             g.fillRect(r, QColor("#4a4a50"))
             if not blur:                                              # shelves: detail the blur makes disappear
-                g.setPen(QPen(QColor("#77777e"), 1.5))
+                g.setPen(QPen(QColor("#77777e"), 1))
                 for y in (.34, .62):
                     g.drawLine(at(0, y), at(1, y))
                 g.setPen(Qt.PenStyle.NoPen)
             for x, y, c in self.LIGHTS:
                 q = QColor(c); q.setAlpha(120 if blur else 255); g.setBrush(q)
-                size = r.height() * (.2 if blur else .045)
+                size = r.height() * (.2 if blur else .06)
                 g.drawEllipse(at(x, y), size, size)
 
     def _person(self, g, r):

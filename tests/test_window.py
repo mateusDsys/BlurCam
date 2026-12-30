@@ -12,6 +12,8 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import cv2
+import numpy as np
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
@@ -188,8 +190,8 @@ class WindowTest(unittest.TestCase):
         for text, mode in gui.MODES.items():
             w.mode_box.setCurrentText(text)
             self.assertEqual(w.current_params().mode, mode)
-            self.assertEqual([not x.isHidden() for x in (w.blur_row, w.img_btn, w.color_btn)],
-                             [mode == "blur", mode == "image", mode == "color"])
+            shown = [k for k, x in w.mode_box.settings.items() if x and not x.isHidden()]
+            self.assertEqual(shown, [] if mode == "off" else [text])
 
     def test_scrolling_the_panel_does_not_change_settings(self):
         w = self.window({})
@@ -200,16 +202,70 @@ class WindowTest(unittest.TestCase):
             QApplication.sendEvent(x, e)
             self.assertEqual(self.saved(w), before)
 
-    def test_picking_the_image_effect_asks_for_an_image_only_once(self):
+    # ---------- background image and colour ----------
+    def image(self, name):
+        path = os.path.join(os.path.dirname(self.path), name)
+        cv2.imencode(".png", np.full((9, 16, 3), 80, np.uint8))[1].tofile(path)
+        return path
+
+    def choosing(self, path):
+        return mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=(path, ""))
+
+    def test_image_effect_asks_for_an_image_only_once(self):
+        w, a = self.window({}), self.image("a.png")
+        with self.choosing(a) as ask:
+            w.image_effect.click()
+            w.mode_box.setCurrentText("Desfoque")
+            w.image_effect.click()
+        self.assertEqual((ask.call_count, w.bg_path, w.current_params().mode), (1, a, "image"))
+
+    def test_image_effect_without_an_image_goes_back_to_the_previous_one(self):
         w = self.window({})
-        with mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=("x.png", "")) as ask:
-            w.image_tile.click(); w.image_tile.click()
-        self.assertEqual((ask.call_count, w.bg_path, w.current_params().mode), (1, "x.png", "image"))
+        w.mode_box.setCurrentText("Cor sólida (chroma)")
+        with self.choosing(""):
+            w.image_effect.click()
+        self.assertEqual(w.current_params().mode, "color")
+
+    def test_unreadable_image_is_refused(self):
+        w = self.window({})
+        with self.choosing("nao-existe.png"), mock.patch.object(gui.QMessageBox, "warning") as warn:
+            w.image_effect.click()
+        warn.assert_called_once()
+        self.assertEqual((w.current_params().mode, w.bg_path), ("blur", None))
+
+    def test_last_three_images_are_kept_and_one_click_away(self):
+        w = self.window({})
+        paths = [self.image(f"{i}.png") for i in range(4)]
+        for p in paths:
+            w.use_image(p)
+        self.assertEqual(list(w.images), [paths[3], paths[2], paths[1]])
+        w.use_image(paths[1])
+        again = self.window(self.saved(w))
+        self.assertEqual((again.bg_path, set(again.images)), (paths[1], set(paths[1:])))
+        self.assertEqual(again.current_params().mode, "image")
+
+    def test_deleted_images_are_forgotten(self):
+        a, b = self.image("a.png"), self.image("b.png")
+        os.remove(a)
+        w = self.window({"mode": "Imagem de fundo", "bg_path": a, "images": [a, b]})
+        self.assertEqual((w.bg_path, list(w.images)), (b, [b]))
+        os.remove(b)
+        w = self.window({"mode": "Imagem de fundo", "bg_path": a, "images": [a, b]})
+        self.assertEqual((w.bg_path, w.current_params().mode), (None, "blur"))
+
+    def test_colour_changes_live(self):
+        w = self.window({})
+        w.pipeline = mock.MagicMock()
+        w.color_picks.picked.emit((1, 2, 3))
+        w.pipeline.set_color.assert_called_once_with((1, 2, 3))
+        self.assertEqual(self.saved(w)["bg_color"], [1, 2, 3])
+        w.pipeline = None
 
     def test_every_setting_survives_a_restart(self):
-        values = dict(preset="720p 60 fps", model="Rápido (MobileNetV3)", mode="Cor sólida (chroma)",
+        image = self.image("fundo.png")
+        values = dict(images=[image], preset="720p 60 fps", model="Rápido (MobileNetV3)", mode="Cor sólida (chroma)",
                       quality="Corpo inteiro (384)", blur=11, edge=22, fgr=33, stab=44, wrap=55, bokeh=False,
-                      preview=False, mirror=True, tta=False, vcam=False, bg_path="x.png", bg_color=[1, 2, 3],
+                      preview=False, mirror=True, tta=False, vcam=False, bg_path=image, bg_color=[1, 2, 3],
                       custom=[640, 480, 25], autostart=False, ui=gui.ADVANCED, tuned_for=None)
         w = self.window(values)
         saved = self.saved(w)

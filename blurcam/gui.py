@@ -12,18 +12,18 @@ from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .autotune import AutoTuner, Candidate, gpu_name, hardware_id
 from .capture import list_cameras
 from .engine import ROOT, EffectParams
 from .theme import (
-    BokehSlider, Choice, EffectTile, IgnoreWheel, Level, Section, Stage, StatusDot, Switch, apply_theme, segment,
+    BokehSlider, Choice, EffectButton, IgnoreWheel, Level, Options, Picks, Section, Stage, StatusDot, Switch, apply_theme, segment,
 )
 
 cv2.setNumThreads(1)   # small preview images: OpenCV's 16-thread pool only added spin overhead
-from .pipeline import Pipeline, PipelineConfig
+from .pipeline import Pipeline, PipelineConfig, load_image
 
 SETTINGS_PATH = os.path.join(ROOT, "settings.json")
 ICON_PATH = os.path.join(ROOT, "assets", "icon.ico")
@@ -38,6 +38,9 @@ PRESETS = {
     "360p 30 fps": (640, 360, 30),
 }
 TILES = {"blur": "Desfoque", "image": "Imagem", "color": "Cor sólida", "off": "Desligado"}
+COLORS = {"Verde chroma": (0, 177, 64), "Azul chroma": (187, 71, 0), "Preto": (0, 0, 0), "Cinza": (96, 96, 96),
+          "Branco": (255, 255, 255)}             # BGR
+MAX_IMAGES = 3                                   # background images kept for one-click use
 CUSTOM = "Personalizado"
 SIMPLE, ADVANCED = "Simples", "Avançado"
 READY = ("Câmera desligada", "Clique em Iniciar para ligar.")
@@ -64,6 +67,16 @@ def spin(lo: int, hi: int, val: int, step: int = 1, suffix: str = "") -> QSpinBo
     return s
 
 
+def thumbnail(path: str) -> QPixmap | None:
+    """Small version of an image, or None if the pipeline would not be able to use the file."""
+    img = load_image(path)
+    if img is None:
+        return None
+    k = 320 / img.shape[1]
+    img = cv2.resize(img, (320, max(1, round(img.shape[0] * k))), interpolation=cv2.INTER_AREA)
+    return QPixmap.fromImage(QImage(img.data, img.shape[1], img.shape[0], img.strides[0], QImage.Format_BGR888).copy())
+
+
 def key_of(options: dict, value) -> str:
     return next(k for k, v in options.items() if v == value)
 
@@ -76,6 +89,7 @@ class MainWindow(QMainWindow):
         self._last_shown = None
         self.params = EffectParams()
         self.bg_path: str | None = None
+        self.images: dict[str, QPixmap] = {}         # last images picked, newest first
         self.bg_color = (0, 177, 64)
         self.tuner: AutoTuner | None = None
         # hardware the current settings were measured on; None = chosen by the user, "" = still to be measured
@@ -94,14 +108,25 @@ class MainWindow(QMainWindow):
             SIMPLE if self.ui_box.currentText() == ADVANCED else ADVANCED))
         self.cam_box = QComboBox(); self.cam_box.addItems(list_cameras())
         self.cam_box.setAccessibleName("Câmera")
-        self.mode_box = Choice([EffectTile(k, TILES[m], m) for k, m in MODES.items()], columns=2, spacing=6)
-        self.image_tile = self.mode_box.buttons[key_of(MODES, "image")]
-        self.color_tile = self.mode_box.buttons[key_of(MODES, "color")]
-        self.image_tile.clicked.connect(lambda: self.bg_path or self.pick_image())
         self.blur_sl = BokehSlider(60)
-        self.blur_row = Level("Intensidade", self.blur_sl)
-        self.img_btn = QPushButton("Escolher imagem..."); self.img_btn.clicked.connect(self.pick_image)
-        self.color_btn = QPushButton("Escolher cor..."); self.color_btn.clicked.connect(self.pick_color)
+        self.image_picks = Picks(58); self.image_picks.picked.connect(self.use_image)
+        self.img_btn = QPushButton("Escolher outra imagem..."); self.img_btn.clicked.connect(self.pick_image)
+        self.color_picks = Picks(36); self.color_picks.picked.connect(self.use_color)
+        self.color_btn = QPushButton("Escolher outra cor..."); self.color_btn.clicked.connect(self.pick_color)
+
+        def stack(*widgets) -> QWidget:
+            page = QWidget(); box = QVBoxLayout(page); box.setSpacing(8)
+            for w in widgets:
+                box.addWidget(w)
+            return page
+
+        settings = {"blur": Level("Intensidade", self.blur_sl), "image": stack(self.image_picks, self.img_btn),
+                    "color": stack(self.color_picks, self.color_btn), "off": None}
+        self.mode_box = Options([(EffectButton(k, TILES[m], m), settings[m]) for k, m in MODES.items()])
+        self.image_effect = self.mode_box.buttons[key_of(MODES, "image")]
+        self.color_effect = self.mode_box.buttons[key_of(MODES, "color")]
+        self.last_effect = self.mode_box.currentText()
+        self.image_effect.clicked.connect(self._require_image)
         self.start_btn = QPushButton("Iniciar"); self.start_btn.setObjectName("start")
         self.start_btn.clicked.connect(self.toggle)
         self.tune_btn = QPushButton("Detectar melhor configuração"); self.tune_btn.clicked.connect(self.start_tuning)
@@ -165,8 +190,7 @@ class MainWindow(QMainWindow):
         scrolled = QWidget(); scrolled.setObjectName("scrolled")
         options = QVBoxLayout(scrolled); options.setContentsMargins(16, 14, 16, 8); options.setSpacing(8)
         cam_label = QLabel("Câmera"); cam_label.setObjectName("heading")
-        for w in (cam_label, self.cam_box, heading, self.mode_box, self.blur_row, self.img_btn, self.color_btn,
-                  self.advanced):
+        for w in (cam_label, self.cam_box, heading, self.mode_box, self.advanced):
             options.addWidget(w)
             if w is self.cam_box:
                 options.addSpacing(6)
@@ -194,15 +218,16 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(c)
         c.setFocusPolicy(Qt.ClickFocus); c.setFocus()    # no button looks picked until Tab is used
 
-        self.mode_box.changed.connect(self._show_mode_controls)
+        self.mode_box.changed.connect(self._effect_changed)
         self.mode_box.changed.connect(self.push_params)
         self.quality_box.currentIndexChanged.connect(self.push_params)
         for w in (self.blur_sl, self.edge_sl, self.fgr_sl, self.stab_sl, self.wrap_sl):
             w.valueChanged.connect(self.push_params)
         for w in (self.bokeh_chk, self.mirror_chk, self.tta_chk, self.mask_chk):
             w.toggled.connect(self.push_params)
-        self._show_mode_controls()
         self._show_ui()
+        for b in c.findChildren(QPushButton):        # the focus outline is for the keyboard; after a click it looks like a selection
+            b.setFocusPolicy(Qt.TabFocus)
 
         self.preset_box.currentTextChanged.connect(self._show_custom_row)
         self._show_custom_row()
@@ -241,7 +266,6 @@ class MainWindow(QMainWindow):
                          (self.quality_box, "quality")):
             if key in s and box.findText(s[key]) >= 0:
                 box.setCurrentText(s[key])
-        self.mode_box.setCurrentText(s.get("mode", ""))
         self.ui_box.setCurrentText(s.get("ui", ADVANCED))    # files from older versions: keep every control in view
         self.blur_sl.setValue(s.get("blur", 60)); self.edge_sl.setValue(s.get("edge", 15))
         self.fgr_sl.setValue(s.get("fgr", 0)); self.mirror_chk.setChecked(s.get("mirror", False))
@@ -251,7 +275,15 @@ class MainWindow(QMainWindow):
         self.preview_chk.setChecked(s.get("preview", True))
         self.vcam_chk.setChecked(s.get("vcam", True))
         self.autostart_chk.setChecked(s.get("autostart", True))
-        self.bg_path = s.get("bg_path"); self.bg_color = tuple(s.get("bg_color", self.bg_color))
+        for path in [s.get("bg_path"), *(s.get("images") or [])]:
+            pm = thumbnail(path) if path and path not in self.images and len(self.images) < MAX_IMAGES else None
+            if pm:                                   # files moved or deleted since then are left out
+                self.images[path] = pm
+        self.bg_path = next(iter(self.images), None)
+        mode = s.get("mode", "")
+        if mode != self.image_effect.text() or self.bg_path:
+            self.mode_box.setCurrentText(mode)
+        self.bg_color = tuple(s.get("bg_color", self.bg_color))
         self.tuned_for = s.get("tuned_for")          # last: setting the controls above marks them as user-chosen
 
     def save_settings(self):
@@ -262,7 +294,7 @@ class MainWindow(QMainWindow):
                  wrap=self.wrap_sl.value(), bokeh=self.bokeh_chk.isChecked(),
                  preview=self.preview_chk.isChecked(),
                  mirror=self.mirror_chk.isChecked(), tta=self.tta_chk.isChecked(), vcam=self.vcam_chk.isChecked(),
-                 bg_path=self.bg_path, bg_color=list(self.bg_color),
+                 bg_path=self.bg_path, images=list(self.images), bg_color=list(self.bg_color),
                  custom=[self.custom_w.value(), self.custom_h.value(), self.custom_fps.value()],
                  autostart=self.autostart_chk.isChecked(), tuned_for=self.tuned_for, ui=self.ui_box.currentText())
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
@@ -276,19 +308,25 @@ class MainWindow(QMainWindow):
             self.mask_chk.setChecked(False)
             self.preview_chk.setChecked(True)
 
-    def _show_mode_controls(self, *_):
-        mode = MODES[self.mode_box.currentText()]
-        self.blur_row.setVisible(mode == "blur")
-        self.img_btn.setVisible(mode == "image")
-        self.color_btn.setVisible(mode == "color")
+    def _effect_changed(self, text: str):
+        if MODES[text] != "image" or self.bg_path:
+            self.last_effect = text
+
+    def _require_image(self):
+        """The image effect needs an image: without one, go back to the previous effect."""
+        if not self.bg_path and not self.pick_image():
+            self.mode_box.setCurrentText(self.last_effect)
 
     def _show_choices(self):
-        """The image and colour tiles show what the user picked."""
-        pm = QPixmap(self.bg_path) if self.bg_path else QPixmap()
-        self.image_tile.image = None if pm.isNull() else pm.scaledToWidth(320, Qt.SmoothTransformation)
+        self.image_effect.image = self.images.get(self.bg_path)
         b, g, r = self.bg_color
-        self.color_tile.color = QColor(r, g, b)
-        self.image_tile.update(); self.color_tile.update()
+        self.color_effect.color = QColor(r, g, b)
+        self.image_effect.update(); self.color_effect.update()
+        self.image_picks.show_items([(p, os.path.basename(p), pm) for p, pm in self.images.items()], self.bg_path)
+        colors = dict(COLORS)
+        if tuple(self.bg_color) not in colors.values():
+            colors["Sua cor"] = tuple(self.bg_color)
+        self.color_picks.show_items([(v, n, QColor(v[2], v[1], v[0])) for n, v in colors.items()], tuple(self.bg_color))
 
     # ---------- format and automatic configuration ----------
     def selected_format(self) -> tuple[int, int, int]:
@@ -388,24 +426,36 @@ class MainWindow(QMainWindow):
         if self.pipeline:
             self.pipeline.set_params(self.params)
 
-    def pick_image(self):
+    def pick_image(self) -> bool:
         path, _ = QFileDialog.getOpenFileName(self, "Imagem de fundo", "", "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)")
-        if path:
-            self.bg_path = path
-            self._show_choices()
-            self.mode_box.setCurrentText("Imagem de fundo")
-            if self.pipeline:
-                self.pipeline.set_background(path)
+        return bool(path) and self.use_image(path)
+
+    def use_image(self, path: str) -> bool:
+        if path not in self.images:
+            pm = thumbnail(path)
+            if pm is None:
+                QMessageBox.warning(self, "BlurCam", "Não foi possível abrir essa imagem. Escolha outro arquivo.")
+                return False
+            self.images = dict([(path, pm), *self.images.items()][:MAX_IMAGES])
+        self.bg_path = path
+        if self.pipeline:
+            self.pipeline.set_background(path)
+        self.mode_box.setCurrentText(self.image_effect.text())
+        self.last_effect = self.image_effect.text()
+        self._show_choices()
+        return True
 
     def pick_color(self):
         b, g, r = self.bg_color
         c = QColorDialog.getColor(QColor(r, g, b), self, "Cor de fundo")
         if c.isValid():
-            self.bg_color = (c.blue(), c.green(), c.red())
-            self._show_choices()
-            self.mode_box.setCurrentText("Cor sólida (chroma)")
-            if self.pipeline:
-                self.pipeline.set_color(self.bg_color)
+            self.use_color((c.blue(), c.green(), c.red()))
+
+    def use_color(self, bgr: tuple):
+        self.bg_color = bgr
+        if self.pipeline:
+            self.pipeline.set_color(bgr)
+        self._show_choices()
 
     def toggle(self):
         if self.pipeline:
