@@ -63,10 +63,19 @@ class FramerTest(unittest.TestCase):
             self.faces = [(700, 250, 150, 190)]
             self.assertGreater(self.run_for(3)[-1][0], left[0] + 40)
 
+    def test_closeness_still_works_with_the_face_filling_half_the_picture(self):
+        # REGRESSION (real webcam, face 372 px tall in 720): the slider changed nothing
+        self.faces = [(600, 180, 290, 372)]
+        zoom = []
+        for self.framer.closeness in (0.0, 0.5, 1.0):
+            zoom.append(FH / self.run_for(3)[-1][2])
+        self.assertGreater(zoom[1], zoom[0] + 0.05)
+        self.assertGreater(zoom[2], zoom[1] + 0.05)
+
     def test_very_close_face_is_never_cut(self):
         self.framer.closeness = 1.0
         self.faces = [(450, 150, 330, 420)]
-        self.assertGreaterEqual(self.run_for(3)[-1][2], 420 * 1.6)
+        self.assertGreaterEqual(self.run_for(3)[-1][2], 420 * 1.5)
 
     def test_small_head_movements_do_not_move_the_picture(self):
         self.faces = [(600, 300, 100, 120)]

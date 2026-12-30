@@ -100,10 +100,10 @@ class Framer:
         full = whole[2]
         size = fh * (6.0 - 3.5 * self.closeness)                        # same head size wherever the person sits...
         size = min(size, full / (1.15 + 0.35 * self.closeness))         # ...but always zoomed enough to have room to move
-        size = min(max(size, full / MAX_ZOOM, 1.8 * fh), full)          # ...and never cutting the head
+        size = min(max(size, full / MAX_ZOOM, (1.8 - 0.25 * self.closeness) * fh), full)    # ...and never cutting the head
         want = np.array([self._face[0], self._face[1] + (0.5 - FACE_AT) * size, size])
         off = np.abs(want - self._target) / size
-        if off[0] > 0.06 or off[1] > 0.06 or off[2] > 0.10:             # ignore small movements
+        if off[0] > 0.06 or off[1] > 0.06 or off[2] > 0.06:             # ignore small movements
             self._target = want
 
     def _move(self, dt: float) -> None:
