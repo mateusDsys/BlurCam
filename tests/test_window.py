@@ -26,7 +26,7 @@ app = QApplication.instance() or QApplication([])
 class FakeTuner:
     """Stands in for AutoTuner: the test decides when it finishes and with what."""
     def __init__(self):
-        self.result, self.error, self.done, self.step = None, "", False, ""
+        self.result, self.error, self.done, self.step, self.progress = None, "", False, "", 0.0
         self.cancelled = False
 
     def start(self): pass
@@ -210,7 +210,7 @@ class WindowTest(unittest.TestCase):
         values = dict(preset="720p 60 fps", model="Rápido (MobileNetV3)", mode="Cor sólida (chroma)",
                       quality="Corpo inteiro (384)", blur=11, edge=22, fgr=33, stab=44, wrap=55, bokeh=False,
                       preview=False, mirror=True, tta=False, vcam=False, bg_path="x.png", bg_color=[1, 2, 3],
-                      custom=[640, 480, 25], ui=gui.ADVANCED, tuned_for=None)
+                      custom=[640, 480, 25], autostart=False, ui=gui.ADVANCED, tuned_for=None)
         w = self.window(values)
         saved = self.saved(w)
         self.assertEqual({k: saved[k] for k in values}, values)
@@ -236,12 +236,48 @@ class WindowTest(unittest.TestCase):
             w.stop()
         self.assertEqual([c.camera_index for c in started], [0, 1])
 
+    # ---------- opening the app ----------
+    def opened(self, saved=None):
+        with mock.patch.object(gui, "Pipeline") as P:
+            P.return_value.stats = Stats(status="rodando", vcam="OBS Virtual Camera")
+            P.return_value.latest_preview.return_value = None
+            if saved is not None:
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(saved, f)
+            w = gui.MainWindow(); w.timer.stop(); w.begin()
+            yield w
+            w.stop()
+
+    def test_camera_starts_by_itself_and_the_saved_measurement_is_reused(self):
+        for w in self.opened({"tuned_for": "GPU A | CPU A"}):
+            self.assertIsNone(w.tuner)
+            self.assertIsNotNone(w.pipeline)
+
+    def test_first_opening_explains_on_the_large_area_then_starts_the_camera(self):
+        for w in self.opened():
+            w.tuner.step, w.tuner.progress = "720p", 0.5
+            w.refresh()
+            self.assertIn("720p", w.preview.detail)
+            self.assertEqual(w.preview.progress, 0.5)
+            self.assertIsNone(w.pipeline)
+            self.finish(w)
+            self.assertIsNotNone(w.pipeline)
+
+    def test_camera_stays_off_if_the_user_prefers(self):
+        for w in self.opened({"tuned_for": "GPU A | CPU A", "autostart": False}):
+            self.assertIsNone(w.pipeline)
+
+    def test_measuring_again_by_hand_does_not_turn_the_camera_on(self):
+        for w in self.opened({"tuned_for": "GPU A | CPU A", "autostart": False}):
+            w.start_tuning(); self.finish(w)
+            self.assertIsNone(w.pipeline)
+
     def test_error_is_shown_and_the_app_can_start_again(self):
         w = self.window({})
         w.pipeline = mock.MagicMock()
         w.pipeline.stats = Stats(status="erro", error="câmera em uso")
         w.refresh()
-        self.assertIn("câmera em uso", w.status_lbl.text())
+        self.assertIn("câmera em uso", w.preview.detail)
         self.assertEqual((w.pipeline, w.start_btn.text()), (None, "Iniciar"))
 
     def test_status_tells_the_user_what_to_do_next(self):

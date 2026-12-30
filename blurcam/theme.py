@@ -21,7 +21,7 @@ _CHEVRON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 QSS = f"""
 QToolTip {{ color: {TEXT}; background: {CONTROL}; border: 1px solid {LINE}; padding: 4px; }}
 #title {{ font-family: Bahnschrift; font-size: 22px; font-weight: 600; }}
-#preview {{ background: #121213; color: {MUTED}; font-size: 16px; border-radius: 8px; }}
+#preview {{ background: #121213; border-radius: 8px; }}
 #panel {{ background: {PANEL}; border-radius: 8px; }}
 #panel QScrollArea, #scrolled {{ background: transparent; border: none; }}
 #heading {{ font-family: Bahnschrift; font-size: 15px; font-weight: 600; }}
@@ -287,6 +287,40 @@ class BokehSlider(QSlider):
         g.drawLine(QPointF(self._x(0), y), QPointF(x, y))
         g.setPen(QPen(QColor(TEXT), 2)); g.setBrush(QColor(RED if self.hasFocus() else TEXT))
         g.drawEllipse(QPointF(x, y), 7, 7)
+
+
+class Stage(QLabel):
+    """Large area: the video or, when there is none, what is happening and what to do."""
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("preview"); self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title, self.detail, self.progress = "", "", None
+
+    def say(self, title: str, detail: str = "", progress: float | None = None) -> None:
+        if self.pixmap().isNull() and (title, detail, progress) == (self.title, self.detail, self.progress):
+            return
+        self.clear()
+        self.title, self.detail, self.progress = title, detail, progress
+        self.setAccessibleName(f"{title}. {detail}"); self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)                                         # background and video
+        if not self.pixmap().isNull():
+            return
+        g = QPainter(self); g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = min(self.width() - 48, 460)
+        x, y = (self.width() - w) / 2, self.height() / 2 - 44
+        flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
+        f = QFont("Bahnschrift"); f.setPixelSize(24); f.setWeight(QFont.Weight.DemiBold); g.setFont(f)
+        g.setPen(QColor(TEXT)); used = g.drawText(QRectF(x, y, w, 90), flags, self.title)
+        y += used.height() + 10
+        f = QFont("Segoe UI"); f.setPixelSize(15); g.setFont(f)
+        g.setPen(QColor(MUTED)); used = g.drawText(QRectF(x, y, w, 120), flags, self.detail)
+        if self.progress is not None:
+            y += used.height() + 22
+            g.setPen(Qt.PenStyle.NoPen)
+            g.setBrush(QColor(CONTROL)); g.drawRoundedRect(QRectF(x + w * .15, y, w * .7, 6), 3, 3)
+            g.setBrush(QColor(RED)); g.drawRoundedRect(QRectF(x + w * .15, y, w * .7 * self.progress, 6), 3, 3)
 
 
 class StatusDot(QWidget):

@@ -19,7 +19,7 @@ from .autotune import AutoTuner, Candidate, gpu_name, hardware_id
 from .capture import list_cameras
 from .engine import ROOT, EffectParams
 from .theme import (
-    BokehSlider, Choice, EffectTile, IgnoreWheel, Level, Section, StatusDot, Switch, apply_theme, segment,
+    BokehSlider, Choice, EffectTile, IgnoreWheel, Level, Section, Stage, StatusDot, Switch, apply_theme, segment,
 )
 
 cv2.setNumThreads(1)   # small preview images: OpenCV's 16-thread pool only added spin overhead
@@ -40,7 +40,7 @@ PRESETS = {
 TILES = {"blur": "Desfoque", "image": "Imagem", "color": "Cor sólida", "off": "Desligado"}
 CUSTOM = "Personalizado"
 SIMPLE, ADVANCED = "Simples", "Avançado"
-READY = "Clique em Iniciar para ver sua câmera"
+READY = ("Câmera desligada", "Clique em Iniciar para ligar.")
 MODELS = {"Qualidade máxima (ResNet50)": "resnet50", "Rápido (MobileNetV3)": "mobilenetv3"}
 MODES = {"Desfoque": "blur", "Imagem de fundo": "image", "Cor sólida (chroma)": "color", "Desligado": "off"}
 # 288 measured best for upper-body webcam framing (fewest holes/islands); 384/512 help when the whole body is small in frame
@@ -81,8 +81,8 @@ class MainWindow(QMainWindow):
         # hardware the current settings were measured on; None = chosen by the user, "" = still to be measured
         self.tuned_for: str | None = ""
 
-        self.preview = QLabel(READY); self.preview.setObjectName("preview")
-        self.preview.setAlignment(Qt.AlignCenter)
+        self.start_after_tuning = False
+        self.preview = Stage(); self.preview.say(*READY)
         self.preview.setMinimumSize(560, 315)
 
         # --- always visible: what a call needs ---
@@ -120,6 +120,7 @@ class MainWindow(QMainWindow):
         self.model_box = QComboBox(); self.model_box.addItems(MODELS)
         self.quality_box = QComboBox(); self.quality_box.addItems(QUALITY)
         self.vcam_chk = Switch("Enviar para a câmera virtual", True, "Usa a OBS Virtual Camera, instalada com o OBS Studio")
+        self.autostart_chk = Switch("Ligar a câmera ao abrir", True)
         self.mirror_chk = Switch("Espelhar a imagem")
         self.tta_chk = Switch("Recorte reforçado", True,
                               "A IA também lê a imagem espelhada: menos buracos e tremor na borda, mas usa mais GPU")
@@ -151,7 +152,7 @@ class MainWindow(QMainWindow):
             return form
 
         self.src_form = section("Vídeo", ("Formato", self.preset_box), ("Tamanho", self.custom_row),
-                                self.vcam_chk, self.mirror_chk, opened=True)
+                                self.autostart_chk, self.vcam_chk, self.mirror_chk, opened=True)
         section("Recorte", ("Modelo de IA", self.model_box), ("Resolução interna da IA", self.quality_box),
                 self.tta_chk, Level("Firmeza da borda", self.edge_sl, "Aumente se o fundo aparecer perto do corpo"),
                 Level("Estabilização da borda", self.stab_sl, "Aumente se a borda tremer"))
@@ -249,6 +250,7 @@ class MainWindow(QMainWindow):
         self.wrap_sl.setValue(s.get("wrap", 30)); self.bokeh_chk.setChecked(s.get("bokeh", True))
         self.preview_chk.setChecked(s.get("preview", True))
         self.vcam_chk.setChecked(s.get("vcam", True))
+        self.autostart_chk.setChecked(s.get("autostart", True))
         self.bg_path = s.get("bg_path"); self.bg_color = tuple(s.get("bg_color", self.bg_color))
         self.tuned_for = s.get("tuned_for")          # last: setting the controls above marks them as user-chosen
 
@@ -262,7 +264,7 @@ class MainWindow(QMainWindow):
                  mirror=self.mirror_chk.isChecked(), tta=self.tta_chk.isChecked(), vcam=self.vcam_chk.isChecked(),
                  bg_path=self.bg_path, bg_color=list(self.bg_color),
                  custom=[self.custom_w.value(), self.custom_h.value(), self.custom_fps.value()],
-                 tuned_for=self.tuned_for, ui=self.ui_box.currentText())
+                 autostart=self.autostart_chk.isChecked(), tuned_for=self.tuned_for, ui=self.ui_box.currentText())
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2, ensure_ascii=False)
 
@@ -302,6 +304,14 @@ class MainWindow(QMainWindow):
         if not self.pipeline:
             self.status_lbl.clear()
 
+    def begin(self):
+        """Called once, when the app opens."""
+        self.start_after_tuning = self.autostart_chk.isChecked()
+        self.tune_if_needed()
+        if self.start_after_tuning and not self.tuner:
+            self.start_after_tuning = False
+            self.start()
+
     def tune_if_needed(self):
         if self.tuned_for is not None and self.tuned_for != hardware_id():
             self.start_tuning()
@@ -311,24 +321,29 @@ class MainWindow(QMainWindow):
             return
         self.tuned_for = ""
         self._set_tuning(True)
-        self.preview.setText("Escolhendo a melhor configuração para este PC.\nLeva alguns segundos.")
-        self.status_lbl.setText("Medindo a velocidade deste PC...")
+        self.status_lbl.clear()
         self.tuner = AutoTuner()
+        self._show_tuning()
         self.tuner.start()
 
     def _set_tuning(self, on: bool):
         for w in (*self.measured_controls, self.start_btn, self.tune_btn):
             w.setEnabled(not on)
 
+    def _show_tuning(self):
+        testing = f"Testando {self.tuner.step}. " if self.tuner.step else ""
+        self.preview.say("Ajustando para o seu PC",
+                         testing + "O resultado fica salvo.", self.tuner.progress)
+
     def _refresh_tuning(self):
         t = self.tuner
         if not t.done:
-            if t.step:
-                self.status_lbl.setText(f"Medindo a velocidade deste PC: testando {t.step}...")
+            self._show_tuning()
             return
+        start, self.start_after_tuning = self.start_after_tuning, False
         self.tuner = None
         self._set_tuning(False)
-        self.preview.setText(READY)
+        self.preview.say(*READY)
         if t.result is None:
             self.status_lbl.setText(f"Não foi possível medir: {t.error}\nEscolha o formato manualmente.")
             return
@@ -336,11 +351,15 @@ class MainWindow(QMainWindow):
         self.tuned_for = hardware_id()
         fps = 1000 / t.result.ms
         gpu = gpu_name() or "Este PC"
-        self.status_lbl.setText(
+        summary = (
             f"{gpu}: configurado para {self.preset_box.currentText()}. A IA chega a {fps:.0f} fps assim."
             if t.result.fits else
             f"{gpu}: mesmo na opção mais leve a IA chega a {fps:.0f} fps. O vídeo pode travar.")
+        self.status_lbl.setText(summary)
+        self.tune_btn.setToolTip(summary)            # still there after the camera starts and the line above changes
         self.save_settings()
+        if start:
+            self.start()
 
     def apply_candidate(self, c: Candidate):
         self.preset_box.setCurrentText(key_of(PRESETS, (c.width, c.height, c.fps)))
@@ -403,6 +422,7 @@ class MainWindow(QMainWindow):
         self.pipeline.set_background(self.bg_path)
         self.pipeline.set_color(self.bg_color)
         self.pipeline.start()
+        self.preview.say("Ligando a câmera")
         self._show_running(True)
         self.save_settings()
 
@@ -411,8 +431,8 @@ class MainWindow(QMainWindow):
             self.pipeline.stop()
             self.pipeline.join(timeout=3)
             self.pipeline = None
-            self.preview.clear()
-            self.preview.setText(READY)
+            self._last_shown = None
+            self.preview.say(*READY)
             self.status_lbl.clear()
             self.status_dot.set("idle")
         self._show_running(False)
@@ -448,7 +468,8 @@ class MainWindow(QMainWindow):
         if s.status == "erro":
             self.stop()
             self.stats_lbl.setText(f"Erro: {s.error}")
-            self.status_lbl.setText(f"Erro: {s.error}")
+            self.preview.say("Não foi possível iniciar", s.error)
+            self.status_lbl.setText("Corrija o problema e clique em Iniciar.")
             self.status_dot.set("warn")
             return
         self.status_lbl.setText(self._status_text(s))
@@ -482,14 +503,13 @@ class MainWindow(QMainWindow):
 
     def _show_preview_placeholder(self):
         self._last_shown = None
-        self.preview.clear()
-        self.preview.setText("Prévia desligada\n\nA câmera virtual continua recebendo a imagem normalmente.")
+        self.preview.say("Prévia desligada", "A câmera virtual continua recebendo a imagem normalmente.")
 
     def _preview_toggled(self, on: bool):
         if not on:
             self._show_preview_placeholder()
         elif not self.pipeline:
-            self.preview.setText(READY)
+            self.preview.say(*READY)
 
     def changeEvent(self, e):
         # minimised: pause the preview and slow the UI timer down; processing is not affected
@@ -518,5 +538,5 @@ def main():
     w = MainWindow()
     w.resize(1280, 760)
     w.show()
-    w.tune_if_needed()
+    w.begin()
     sys.exit(app.exec())

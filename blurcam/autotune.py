@@ -94,6 +94,7 @@ class AutoTuner(threading.Thread):
         self.result: Result | None = None
         self.error = ""
         self.step = ""
+        self.progress = 0.0
         self.done = False
         self._cancel = threading.Event()
 
@@ -102,6 +103,7 @@ class AutoTuner(threading.Thread):
 
     def _on_step(self, c: Candidate) -> None:
         self.step = f"{c.height}p"
+        self.progress = (LADDER.index(c) + 1) / (len(LADDER) + 1)
 
     def run(self) -> None:
         try:

@@ -7,7 +7,7 @@ Saída para qualquer app (Discord, OBS, Zoom, Teams, Meet) pela **OBS Virtual Ca
 
 Dê dois cliques em `iniciar.bat`. Se quiser, crie um atalho para ele usando `assets/icon.ico`.
 
-1. Na primeira vez, o app mede a velocidade do PC e escolhe o formato e o modelo sozinho. Escolha a câmera → **Iniciar**.
+1. Na primeira vez, o app mede a velocidade do PC e escolhe o formato e o modelo sozinho. A câmera liga ao abrir o app (desligue em Avançado → Vídeo → **Ligar a câmera ao abrir**).
 2. No app de chamada/stream, selecione a câmera **"OBS Virtual Camera"**.
 3. Ajuste o efeito e a intensidade do desfoque ao vivo. O modo **Avançado** (botão no topo ou F7) mostra todos os ajustes.
 4. Para economizar recursos, desmarque **Mostrar prévia** (Avançado → Diagnóstico): a imagem continua indo normalmente para a câmera virtual (Meet etc.). Minimizar o app também pausa a preview.
