@@ -14,8 +14,11 @@ Dê dois cliques em `iniciar.bat`. Se quiser, crie um atalho para ele usando `as
 
 Requisito: OBS Studio instalado (só pelo driver da câmera virtual; o OBS não precisa estar aberto).
 
-Instalação do zero: `py -3.12 -m venv .venv` e depois `.venv\Scripts\pip install -r requirements.txt`.
-Baixe os modelos RVM das [releases oficiais](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0) e coloque em `models\` os arquivos `rvm_resnet50_fp16.onnx` e `rvm_mobilenetv3_fp16.onnx` (o `rvm_mobilenetv3_fp32.onnx` é opcional, como fallback). Os modelos não ficam neste repositório. O grafo fundido (`fused_*.onnx`) é gerado automaticamente na primeira execução.
+**Primeira vez num PC novo:** é só dar dois cliques em `iniciar.bat`. Ele detecta que falta configurar e faz tudo sozinho — cria a `.venv`, instala as dependências do `requirements.txt` e baixa os modelos RVM (`rvm_resnet50_fp16.onnx` e `rvm_mobilenetv3_fp16.onnx`) das [releases oficiais](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0) para a pasta `models\`. Se algo falhar no meio (ex.: internet), clicar de novo continua de onde parou. Nas próximas vezes o `.bat` abre o app direto, sem janela.
+
+Pré-requisitos que o `.bat` não instala: **Python 3.12** (https://www.python.org/downloads/) e **OBS Studio** (pelo driver da câmera virtual). Se o Python não estiver instalado, o `.bat` avisa e para.
+
+Instalação manual (alternativa): `py -3.12 -m venv .venv`, depois `.venv\Scripts\pip install -r requirements.txt`, e baixe os modelos acima para `models\` (o `rvm_mobilenetv3_fp32.onnx` é opcional, como fallback). Os modelos não ficam neste repositório. O grafo fundido (`fused_*.onnx`) é gerado automaticamente na primeira execução.
 
 ## Arquitetura
 
