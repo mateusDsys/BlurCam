@@ -42,7 +42,8 @@ def fused_path_for(model_key: str, tta: bool = False) -> str:
     if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(
         os.path.join(os.path.dirname(__file__), "graph_builder.py")
     ):
-        build_fused_model(src, dst, tta=tta)
+        build_fused_model(src, dst + ".tmp", tta=tta)
+        os.replace(dst + ".tmp", dst)      # closing the app halfway never leaves a broken model behind
     return dst
 
 

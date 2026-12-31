@@ -12,6 +12,9 @@ from .capture import Camera
 from .engine import EffectParams, MattingEngine
 
 
+NO_IMAGE_AFTER = 5.0       # seconds without a frame before giving up on the camera
+
+
 @dataclass
 class PipelineConfig:
     camera_index: int = 0
@@ -115,7 +118,8 @@ class Pipeline(threading.Thread):
             cam = Camera(self.cfg.camera_index, self.cfg.width, self.cfg.height, self.cfg.fps)
             cam.start()
             w, h = cam.width, cam.height
-            self.stats.resolution = f"{w}x{h} @ {cam.fps:.0f} ({cam.fourcc})"
+            self.stats.resolution = f"{w}x{h} @ {cam.fps:.0f} ({cam.fourcc})" + (
+                "" if cam.native == (w, h) else f", captura em {cam.native[0]}x{cam.native[1]}")
 
             # warm-up: DirectML compiles kernels for the shape on the first run
             self.stats.status = "aquecendo GPU..."
@@ -135,10 +139,15 @@ class Pipeline(threading.Thread):
             self.stats.status = "rodando"
             seq, n, t_fps = 0, 0, time.perf_counter()
             gpu_acc = lat_acc = 0.0
+            last_frame = t_fps
             while self._running:
                 got = cam.wait_frame(seq)
                 if got is None:
+                    if time.perf_counter() - last_frame > NO_IMAGE_AFTER:
+                        raise RuntimeError("A câmera não está mandando imagem. Feche outro app que esteja usando "
+                                           "a câmera e confira o cabo.")
                     continue
+                last_frame = time.perf_counter()
                 frame, ts, seq = got
                 p = self.params
                 if self._reset_flag:
