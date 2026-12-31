@@ -22,15 +22,16 @@ echo ============================================
 echo.
 
 rem --- 1) Ambiente virtual ---
-if not exist "%PY%" (
-    echo [1/3] Criando ambiente virtual ^(.venv^)...
-    call :find_python
-    if errorlevel 1 goto :no_python
-    %PYLAUNCHER% -m venv .venv
-    if errorlevel 1 goto :fail
-) else (
-    echo [1/3] Ambiente virtual ja existe.
-)
+if exist "%PY%" goto :venv_ok
+echo [1/3] Criando ambiente virtual ^(.venv^)...
+call :find_python
+if errorlevel 1 goto :no_python
+%PYLAUNCHER% -m venv .venv
+if errorlevel 1 goto :fail
+goto :venv_done
+:venv_ok
+echo [1/3] Ambiente virtual ja existe.
+:venv_done
 
 rem --- 2) Dependencias ---
 if exist "%READY%" (
